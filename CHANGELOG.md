@@ -9,6 +9,11 @@
 - **一键启动** `start_all.ps1` / `start_all.cmd`：检查 MySQL（没起就自动拉起）→ 等 3306 就绪 → 拉起 API → 等健康检查通过 → 打开浏览器；`-NoBrowser` 可只起服务
 - 启动失败时明确指出是哪一步（MySQL 或 API 在 120 秒内未就绪），而不是只丢一句 "Check that MySQL is running"
 
+### Removed
+
+- 两份过程性文档：`docs/ENGINEERING_NOTES.md`（工程工作日志）、`docs/RESUME_BULLETS.md`（求职材料）；内容已在项目报告与简历里沉淀，保留只会让仓库显得杂乱
+- 本地中间产物与残留：`outputs/logs/`、`outputs/tables/`（可重建）、`.pytest_cache/`、`.ruff_cache/`、`__pycache__/`、空的 `model/` 目录、`backup/pre-cleanup` 分支
+
 ### Changed
 
 - `start_mysql.ps1` 不再硬编码数据目录：默认取项目上级目录下的 `mysql_data` / `mysql_tmp`，可用环境变量 `MYSQL_DATA_DIR` / `MYSQL_TMP_DIR` 覆盖；克隆到别的位置也能直接跑
