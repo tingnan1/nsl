@@ -226,6 +226,7 @@
 │  ├─ reports/                    # 分析报告（入库）
 │  ├─ charts/                     # 图表（入库）
 │  ├─ tables/ logs/ models/       # 中间产物（.gitignore 忽略）
+├─ start_all.cmd / .ps1          # 一键启动：MySQL → 等就绪 → API → 等健康检查 → 浏览器
 ├─ start_mysql.cmd / .ps1         # 免管理员启动本地 MySQL
 ├─ start_api.cmd                  # 启动 FastAPI 后端
 ├─ start_frontend.cmd             # 启动 Vue 3 开发服务器
@@ -233,6 +234,14 @@
 ```
 
 ## 8. 怎么跑起来
+
+**最快的方式：双击 `start_all.cmd`** —— 它会检查 MySQL（没起就自动拉起）→ 等 3306 就绪 → 拉起 API → 等健康检查通过 → 打开浏览器；任何一步失败都会指明是哪一步。命令行下加 `-NoBrowser` 可只起服务：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\start_all.ps1 -NoBrowser
+```
+
+下面是分步说明。
 
 ### 8.1 环境
 
@@ -404,7 +413,7 @@ cd ..
 | 其他任意路径 | SPA 兜底，返回 `index.html`（带路径穿越防护） |
 | `/api/*` | **不会**被兜底吞掉，未命中直接 404 + JSON 说明 |
 
-演示流程就三步：
+演示流程就三步（或者直接双击 `start_all.cmd`）：
 
 ```powershell
 .\start_mysql.cmd     # 窗口 1：数据库

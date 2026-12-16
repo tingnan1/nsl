@@ -104,7 +104,7 @@
   - 服务名：`MySQL80`（Status 仍是 Stopped，见下方原因）
   - 安装路径：`C:\Program Files\MySQL\MySQL Server 8.0\bin`
   - 配置文件：`C:\ProgramData\MySQL\MySQL Server 8.0\my.ini`
-  - 数据目录：**`<MySQL 数据目录>`**（10.42 GB，已从 C 盘整个搬过来，为清理 C 盘空间）
+  - 数据目录：**`<MySQL 数据目录>`**（默认取项目上级目录，可用 `MYSQL_DATA_DIR` 覆盖）（10.42 GB，已从 C 盘整个搬过来，为清理 C 盘空间）
   - 临时目录：**`<MySQL 临时目录>`**（MySQL 的 `tmpdir` 默认在 C 盘，大查询排序会写 1~2 GB
     临时文件，必须指到 D 盘，否则清完 C 盘很快又被占回去）
   - 旧位置 `C:\ProgramData\MySQL\MySQL Server 8.0\Data` 已清空，只剩一个删不掉的空目录壳

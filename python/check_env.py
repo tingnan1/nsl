@@ -213,7 +213,8 @@ def check_script_encoding() -> None:
     """
     if os.name != "nt":
         return
-    for name in ("start_mysql.ps1", "start_api.cmd", "start_frontend.cmd"):
+    for name in ("start_mysql.ps1", "start_all.ps1", "start_api.cmd",
+                 "start_frontend.cmd", "start_all.cmd"):
         path = PROJECT_ROOT / name
         if not path.exists():
             continue

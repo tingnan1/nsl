@@ -2,6 +2,22 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，变更格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### Added
+
+- **一键启动** `start_all.ps1` / `start_all.cmd`：检查 MySQL（没起就自动拉起）→ 等 3306 就绪 → 拉起 API → 等健康检查通过 → 打开浏览器；`-NoBrowser` 可只起服务
+- 启动失败时明确指出是哪一步（MySQL 或 API 在 120 秒内未就绪），而不是只丢一句 "Check that MySQL is running"
+
+### Changed
+
+- `start_mysql.ps1` 不再硬编码数据目录：默认取项目上级目录下的 `mysql_data` / `mysql_tmp`，可用环境变量 `MYSQL_DATA_DIR` / `MYSQL_TMP_DIR` 覆盖；克隆到别的位置也能直接跑
+- 移除启动脚本里残留的本机路径与中文主机名
+
+### Fixed
+
+- MySQL 未启动时直接运行 `start_api.cmd` 会立刻失败且只提示一句检查命令 → 现在 `start_all` 会自动拉起并等待就绪（实测停机后恢复用时 8.6 秒）
+
 ## [1.3.0] - 2026-11-25
 
 补上「给人看」和「给人验证」两块：看板预览图、简历表述文档，以及 BI 导出逻辑的测试。
