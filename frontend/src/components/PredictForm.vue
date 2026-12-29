@@ -40,16 +40,23 @@ async function submit() {
 }
 
 async function pickSample(label) {
+  loading.value = true
+  error.value = ''
+  result.value = null
   try {
     const resp = await fetch(`/api/sample-pairs?label=${label}&limit=1`)
+    if (!resp.ok) throw new Error('样本加载失败，请检查数据库连接')
     const data = await resp.json()
     if (data.rows && data.rows.length) {
       userId.value = data.rows[0].user_id
       merchantId.value = data.rows[0].merchant_id
-      result.value = null
+      return
     }
+    error.value = '没有找到对应样本'
   } catch (e) {
-    error.value = String(e)
+    error.value = String(e.message || e)
+  } finally {
+    loading.value = false
   }
 }
 </script>
@@ -59,17 +66,17 @@ async function pickSample(label) {
     <div class="form-row">
       <div class="field">
         <label>user_id</label>
-        <input v-model="userId" type="number" min="1" max="424170" />
+        <input :disabled="loading" @input="result = null" v-model="userId" type="number" min="1" max="424170" />
       </div>
       <div class="field">
         <label>merchant_id</label>
-        <input v-model="merchantId" type="number" min="1" max="4995" />
+        <input :disabled="loading" @input="result = null" v-model="merchantId" type="number" min="1" max="4995" />
       </div>
       <button :disabled="loading" @click="submit">
         {{ loading ? '预测中…' : '预测复购概率' }}
       </button>
-      <button class="secondary" @click="pickSample(1)">取一个真实复购样本</button>
-      <button class="secondary" @click="pickSample(0)">取一个真实未复购样本</button>
+      <button :disabled="loading" class="secondary" @click="pickSample(1)">取一个真实复购样本</button>
+      <button :disabled="loading" class="secondary" @click="pickSample(0)">取一个真实未复购样本</button>
     </div>
 
     <div v-if="error" class="error" style="margin-top: 12px">{{ error }}</div>
@@ -84,6 +91,8 @@ async function pickSample(label) {
       </span>
     </div>
 
+    <div v-if="result" :class="result.in_scope ? 'note' : 'caveat'">{{ result.note }}</div>
+
     <div v-if="result" class="table-wrap" style="margin-top: 14px">
       <table>
         <thead>
@@ -95,15 +104,14 @@ async function pickSample(label) {
         <tbody>
           <tr v-for="(v, k) in result.features" :key="k">
             <td class="mono">{{ k }}</td>
-            <td>{{ typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(6) : v }}</td>
+            <td>{{ typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(8) : v }}</td>
           </tr>
         </tbody>
       </table>
     </div>
 
     <div class="note">
-      特征由后端 SQL 现算，不是硬编码。阈值 0.5 对这份数据不合理（正例率仅 6.12%），
-      实际使用时应按业务能接受的触达量另定阈值。
+      特征统计截至双十一当天。示例来自训练集，单条预测仅演示模型调用，效果评估请看独立用户验证集。
     </div>
   </div>
 </template>

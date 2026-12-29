@@ -1,7 +1,7 @@
 """
 Phase 10：FastAPI 后端
 
-所有接口都查真实 MySQL 数据库（tmall_analysis），没有硬编码数字、没有 mock 数据。
+运营指标和预测特征取自 MySQL，模型评估结果读取本地训练产物。
 
 启动：
     .\\start_mysql.cmd                                     # 先起数据库
@@ -16,15 +16,14 @@ Phase 10：FastAPI 后端
     2. 每个请求开一条连接、用完即关。数据量小、并发低，够用且没有连接池泄漏风险。
     3. /api/predict 用 Phase 8 保存的模型做单条预测，特征由 SQL 现算。
        保存的 artifact 是**全量训练集**拟合的版本，与 prediction_test.csv 同源；
-       而 holdout 指标（ROC-AUC 0.6544 等）来自 70% 训练集那一次评估，
-       两者不可混用。元信息见 outputs/models/repurchase_model_meta.json。
-       特征顺序从 features_train.csv 表头推导，保证与训练时完全一致；
-       该文件不存在时（例如 CI 环境没有数据）退回内置的 17 个特征名。
+       验证指标按用户留出，模型的特征名与元数据交叉核对。
 """
 
 from __future__ import annotations
 
 import datetime
+import json
+import math
 import os
 import threading
 from contextlib import asynccontextmanager, contextmanager
@@ -33,6 +32,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 import pymysql
 from fastapi import FastAPI, HTTPException, Query
@@ -43,14 +43,9 @@ from pydantic import BaseModel, Field
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TABLE_DIR = PROJECT_ROOT / "outputs" / "tables"
 MODEL_PATH = PROJECT_ROOT / "outputs" / "models" / "repurchase_model.joblib"
-
-# 与 train_model.py 完全一致的剔除规则
-DEGENERATE = ["p_has_buy", "p_last_buy_recency", "p_last_recency"]
-ID_COLUMNS = ["user_id", "merchant_id", "label"]
-REDUNDANT = ["p_events"]
-DOY_1111 = 315
+META_PATH = MODEL_PATH.with_name("repurchase_model_meta.json")
+FEATURE_WINDOW = (511, 1111)
 
 
 def load_dotenv() -> None:
@@ -80,33 +75,44 @@ DB_CONFIG = {
 }
 
 
-# 与训练脚本 train_model.py 中的特征顺序完全一致的兜底列表。
-# 只有在 outputs/tables/features_train.csv 不存在时才会用到（例如 CI 环境没有数据）。
-FALLBACK_FEATURES = [
-    "p_clicks", "p_carts", "p_favs", "p_buys", "p_has_cart", "p_has_fav",
-    "user_buys", "user_events", "user_active_days", "seller_buys", "seller_buyers",
-    "p_buys_share_of_user", "p_buys_share_of_seller",
-    "age_range", "gender", "age_range_missing", "gender_missing",
-]
-
-
-def feature_columns() -> tuple[list[str], str]:
-    """
-    从 features_train.csv 表头推导特征列，保证顺序与训练时一致。
-
-    顺序必须精确：sklearn 模型是按列位置读特征的，顺序错了不会报错，
-    只会静默给出错误预测。
-    """
-    path = TABLE_DIR / "features_train.csv"
-    if path.exists():
-        header = pd.read_csv(path, nrows=0)
-        drop = set(DEGENERATE + ID_COLUMNS + REDUNDANT)
-        return [c for c in header.columns if c not in drop], "features_train.csv"
-    return list(FALLBACK_FEATURES), "内置默认列表（features_train.csv 不存在）"
-
-
-FEATURES, FEATURE_SOURCE = feature_columns()
 MODEL = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
+FEATURE_SOURCE = "repurchase_model.joblib"
+FEATURES = list(getattr(MODEL, "feature_names_in_", []))
+try:
+    MODEL_META = json.loads(META_PATH.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    MODEL_META = {}
+
+
+def valid_dashboard_metrics(meta: dict) -> bool:
+    """确保看板能直接使用数值列，缺损的元数据不应产生错误指标。"""
+    holdout = meta.get("holdout_metrics_at_0_5")
+    budgets = meta.get("holdout_budgets")
+    if not isinstance(holdout, dict) or not isinstance(budgets, list) or not budgets:
+        return False
+    values = [holdout.get("ROC_AUC"), holdout.get("PR_AUC"), meta.get("cv_roc_auc_mean"),
+              meta.get("cv_roc_auc_std"), meta.get("n_holdout_rows"), meta.get("n_holdout_users")]
+    for row in budgets:
+        if not isinstance(row, dict) or not isinstance(row.get("入选比例"), str):
+            return False
+        values.extend(row.get(key) for key in (
+            "入选样本对", "去重用户数", "命中正例", "精确率", "召回率", "相对随机提升", "较随机多命中"
+        ))
+    return all(type(value) in (int, float) and math.isfinite(value) for value in values)
+
+
+def checked_metadata() -> dict:
+    """中间特征表可重新生成，在线列顺序只信任已拟合模型。"""
+    if MODEL is None:
+        raise HTTPException(status_code=503, detail="模型文件不存在")
+    meta = MODEL_META
+    if (not isinstance(meta, dict) or meta.get("features") != FEATURES
+            or meta.get("model_type") != type(MODEL).__name__
+            or meta.get("n_features") != len(FEATURES)
+            or meta.get("feature_window_mmdd") != list(FEATURE_WINDOW)
+            or meta.get("validation_unit") != "user_id"):
+        raise HTTPException(status_code=503, detail="模型与元数据不匹配，请使用同一次训练的产物")
+    return meta
 
 
 @asynccontextmanager
@@ -119,7 +125,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="电商用户行为分析与复购预测 API",
     description="数据源：天猫复购预测公开数据集（54,925,330 行行为日志），"
-                "所有数字均来自本地 MySQL 实际查询。",
+                "业务指标来自 MySQL，模型评估来自按用户划分的内部验证。",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -420,23 +426,27 @@ def merchant_health(
 
 @app.get("/api/model/info", summary="模型元信息与特征列表")
 def model_info() -> dict:
-    importance_path = TABLE_DIR / "feature_importance.csv"
-    importance = []
-    if importance_path.exists():
-        df = pd.read_csv(importance_path).head(10)
-        importance = clean_rows(df.to_dict(orient="records"))
+    meta = checked_metadata()
+    if not valid_dashboard_metrics(meta):
+        raise HTTPException(status_code=503, detail="模型评估元数据缺失或格式错误，请检查训练产物")
+    holdout = meta["holdout_metrics_at_0_5"]
     return {
-        "model_type": type(MODEL).__name__ if MODEL is not None else None,
+        "model_type": meta["model_type"],
         "features": FEATURES,
         "feature_count": len(FEATURES),
-        "top_features": importance,
+        "top_features": meta.get("top_features", []),
+        "feature_window_mmdd": meta["feature_window_mmdd"],
+        "validation_unit": meta["validation_unit"],
+        "n_holdout_rows": meta["n_holdout_rows"],
+        "n_holdout_users": meta["n_holdout_users"],
+        "holdout_budgets": meta["holdout_budgets"],
         "metrics": {
-            "roc_auc_holdout": 0.6544,
-            "pr_auc_holdout": 0.1196,
-            "cv_roc_auc_mean": 0.6590,
-            "cv_roc_auc_std": 0.0049,
+            "roc_auc_holdout": holdout["ROC_AUC"],
+            "pr_auc_holdout": holdout["PR_AUC"],
+            "cv_roc_auc_mean": meta["cv_roc_auc_mean"],
+            "cv_roc_auc_std": meta["cv_roc_auc_std"],
         },
-        "caveat": "指标来自 70/30 内部划分与 5 折 CV，测试集无标签故不报测试集指标。",
+        "caveat": "内部验证按用户划分，测试集无标签。入选样本对可能对应同一用户。",
     }
 
 
@@ -450,37 +460,30 @@ class PredictRequest(BaseModel):
 
 @app.post("/api/predict", summary="单个（用户, 商家）对的复购概率")
 def predict(req: PredictRequest) -> dict:
-    if MODEL is None:
-        raise HTTPException(status_code=503, detail="模型文件不存在")
-
+    checked_metadata()
     pair = query_one("""
         SELECT SUM(action_type = 0) AS p_clicks,
                SUM(action_type = 1) AS p_carts,
                SUM(action_type = 3) AS p_favs,
                SUM(action_type = 2) AS p_buys,
-               MAX(CASE WHEN action_type = 2 THEN day_of_year END) AS last_buy_doy
+               MAX(CASE WHEN action_type = 2 THEN date_key END) AS last_buy_date
         FROM fact_user_log
-        WHERE user_id = %s AND seller_id = %s
-    """, (req.user_id, req.merchant_id))
+        WHERE user_id = %s AND seller_id = %s AND date_key BETWEEN %s AND %s
+    """, (req.user_id, req.merchant_id, *FEATURE_WINDOW))
 
     user = query_one("""
         SELECT COUNT(*)                AS user_events,
                SUM(action_type = 2)    AS user_buys,
                COUNT(DISTINCT date_key) AS user_active_days
         FROM fact_user_log
-        WHERE user_id = %s
-    """, (req.user_id,))
+        WHERE user_id = %s AND date_key BETWEEN %s AND %s
+    """, (req.user_id, *FEATURE_WINDOW))
 
     seller = query_one("""
-        SELECT SUM(action_type = 2) AS seller_buys
+        SELECT COUNT(*) AS seller_buys, COUNT(DISTINCT user_id) AS seller_buyers
         FROM fact_user_log
-        WHERE seller_id = %s
-    """, (req.merchant_id,))
-    seller_buyers = query_one("""
-        SELECT COUNT(DISTINCT user_id) AS sellers_buyers
-        FROM fact_user_log
-        WHERE action_type = 2 AND seller_id = %s
-    """, (req.merchant_id,))
+        WHERE action_type = 2 AND seller_id = %s AND date_key BETWEEN %s AND %s
+    """, (req.merchant_id, *FEATURE_WINDOW))
 
     profile = query_one("""
         SELECT age_range, gender, age_range_missing, gender_missing
@@ -495,7 +498,7 @@ def predict(req: PredictRequest) -> dict:
     user_buys = int(user["user_buys"] or 0)
     user_active_days = int(user["user_active_days"] or 0)
     seller_buys = int(seller["seller_buys"] or 0)
-    seller_buyers_n = int(seller_buyers["sellers_buyers"] or 0)
+    seller_buyers_n = int(seller["seller_buyers"] or 0)
 
     features = {
         "p_clicks": p_clicks,
@@ -509,14 +512,17 @@ def predict(req: PredictRequest) -> dict:
         "user_active_days": user_active_days,
         "seller_buys": seller_buys,
         "seller_buyers": seller_buyers_n,
-        "p_buys_share_of_user": (p_buys / user_buys) if user_buys else 0.0,
-        "p_buys_share_of_seller": (p_buys / seller_buys) if seller_buys else 0.0,
+        "p_buys_share_of_user": float(np.round(p_buys / user_buys, 6)) if user_buys else 0.0,
+        "p_buys_share_of_seller": float(np.round(p_buys / seller_buys, 8)) if seller_buys else 0.0,
         "age_range": int(profile["age_range"]) if profile and profile["age_range"] is not None else -1,
         "gender": int(profile["gender"]) if profile and profile["gender"] is not None else -1,
         "age_range_missing": int(profile["age_range_missing"]) if profile else 1,
         "gender_missing": int(profile["gender_missing"]) if profile else 1,
     }
 
+    if set(features) != set(FEATURES):
+        raise HTTPException(status_code=503, detail="预测特征与模型不匹配")
+    in_scope = pair["last_buy_date"] == FEATURE_WINDOW[1]
     frame = pd.DataFrame([[features[name] for name in FEATURES]], columns=FEATURES)
     probability = float(MODEL.predict_proba(frame)[0][1])
 
@@ -524,9 +530,11 @@ def predict(req: PredictRequest) -> dict:
         "user_id": req.user_id,
         "merchant_id": req.merchant_id,
         "repurchase_probability": round(probability, 6),
+        "in_scope": in_scope,
         "cold_start": p_clicks + p_carts + p_favs + p_buys == 0,
         "features": features,
-        "note": "概率阈值需按业务可接受的触达量另定，0.5 不是合理阈值（正例率仅 6.12%）。",
+        "note": ("该分数适合辅助排序，单个样本的结果具有不确定性。" if in_scope else
+                 "该用户在双十一当天没有该商家的购买记录，超出训练样本范围，分数仅供演示。"),
     }
 
 

@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import KpiGrid from './components/KpiGrid.vue'
 import TrendChart from './components/TrendChart.vue'
 import ActionBars from './components/ActionBars.vue'
@@ -15,8 +15,15 @@ const double11 = ref(null)
 const segments = ref([])
 const categories = ref([])
 const sellers = ref([])
+const sellerShare = ref(null)
 const merchants = ref([])
 const errors = ref([])
+const model = ref(null)
+const selectedBudget = ref('10%')
+const budget = computed(() => model.value?.holdout_budgets.find(
+  row => row.入选比例 === selectedBudget.value
+))
+const fmt = n => n.toLocaleString('zh-CN')
 
 async function api(path) {
   const resp = await fetch(path)
@@ -29,13 +36,18 @@ async function api(path) {
 
 async function load() {
   const tasks = [
+    ['model', '/api/model/info', (d) => (model.value = d)],
     ['overview', '/api/overview', (d) => (overview.value = d)],
     ['daily', '/api/daily?start=511&end=1112', (d) => (daily.value = d.rows)],
     ['actions', '/api/actions', (d) => (actions.value = d.rows)],
     ['double11', '/api/double11', (d) => (double11.value = d)],
     ['segments', '/api/segments', (d) => (segments.value = d.rows)],
     ['categories', '/api/top-categories?limit=10', (d) => (categories.value = d.rows)],
-    ['sellers', '/api/top-sellers?limit=10', (d) => (sellers.value = d.rows)],
+    ['sellers', '/api/top-sellers?limit=10', (d) => {
+      sellers.value = d.rows
+      const purchases = d.rows.reduce((sum, row) => sum + row.purchases, 0)
+      sellerShare.value = d.total_purchases ? (100 * purchases / d.total_purchases).toFixed(2) : null
+    }],
     ['merchants', '/api/merchant-health?limit=10', (d) => (merchants.value = d.rows)],
   ]
   await Promise.all(
@@ -79,7 +91,7 @@ onMounted(load)
       <h1>电商用户行为分析与复购预测看板</h1>
       <p>
         数据源：天猫复购预测公开数据集（阿里云天池），行为日志 54,925,330 行 / 424,170 用户。
-        所有数字均来自本地 MySQL 实时查询，前端只做展示。
+        业务指标来自本地 MySQL，模型效果来自按用户划分的验证集。
       </p>
       <p>
         Vue 3 + Vite · FastAPI 后端 · MySQL 8.0 ·
@@ -124,9 +136,7 @@ onMounted(load)
       </div>
       <div class="note">
         0519 → 0520 有一次 12.22 倍的跳变（18,430 → 225,198 条/天），前 9 天日均仅 21,680 条。
-        判断为早期数据采集覆盖不完整，所以「全期日均」会低估后半段的真实强度。
-        另外图上最后一个点（1112）骤降到 46 条，那是数据截断的尾巴，**不是真实下跌**，
-        因此所有日均指标都按 185 天有效窗口计算。
+        前 9 天没有点击记录，跨段比较需谨慎。11 月 12 日只有 46 条点击，日均指标按此前 185 天计算。
       </div>
     </section>
 
@@ -165,7 +175,7 @@ onMounted(load)
         <RankingTable :columns="categoryCols" :rows="categories" />
       </div>
       <div class="note">
-        购买事件一共分布在 1,324 个品类上，TOP10 累计只占 23.21%，说明品类高度分散、没有垄断。
+        <span v-if="categories.length">前十品类合计占全部购买事件的 {{ categories.at(-1).cumulative_pct }}%。</span>
       </div>
     </section>
 
@@ -177,7 +187,7 @@ onMounted(load)
       <div class="card">
         <RankingTable :columns="sellerCols" :rows="sellers" />
       </div>
-      <div class="note">4,995 个商家，TOP10 只占 4.28%，商家侧同样极度分散。</div>
+      <div v-if="sellerShare" class="note">前十商家合计占全部购买事件的 {{ sellerShare }}%。</div>
     </section>
 
     <section class="section">
@@ -190,7 +200,46 @@ onMounted(load)
       </div>
       <div class="note">
         按复购率降序，但已排除样本量 &lt;30 的商家——那批商家里出现过 52.94% 的极端值，
-        是小样本噪声，不排除会让排行榜失真。
+        样本量较小，排名波动可能较大。
+      </div>
+    </section>
+
+    <section v-if="model && budget" class="section">
+      <div class="section-head">
+        <h2>复购名单模拟</h2>
+        <span class="hint">验证集共 {{ fmt(model.n_holdout_rows) }} 个样本对，涉及 {{ fmt(model.n_holdout_users) }} 名用户</span>
+      </div>
+      <div class="card">
+        <div class="budget-options" role="group" aria-label="按模型分数从高到低选取">
+          选取分数最高的
+          <button v-for="row in model.holdout_budgets" :key="row.入选比例"
+                  :aria-pressed="selectedBudget === row.入选比例"
+                  :class="{ secondary: selectedBudget !== row.入选比例 }"
+                  @click="selectedBudget = row.入选比例">{{ row.入选比例 }}</button>
+        </div>
+        <div class="grid cols-4" aria-live="polite">
+          <div class="kpi">
+            <div class="label">入选样本对</div>
+            <div class="value">{{ fmt(budget.入选样本对) }}</div>
+            <div class="sub">去重后 {{ fmt(budget.去重用户数) }} 名用户</div>
+          </div>
+          <div class="kpi">
+            <div class="label">命中复购样本对</div>
+            <div class="value">{{ fmt(budget.命中正例) }}</div>
+            <div class="sub">比随机抽取期望多约 {{ fmt(budget.较随机多命中) }} 对</div>
+          </div>
+          <div class="kpi">
+            <div class="label">入选样本复购率</div>
+            <div class="value">{{ (budget.精确率 * 100).toFixed(2) }}%</div>
+            <div class="sub">随机基线的 {{ budget.相对随机提升.toFixed(2) }} 倍</div>
+          </div>
+          <div class="kpi">
+            <div class="label">召回率</div>
+            <div class="value">{{ (budget.召回率 * 100).toFixed(2) }}%</div>
+            <div class="sub">覆盖的复购样本对比例</div>
+          </div>
+        </div>
+        <div class="note">每个样本对代表一名用户和一家商家。这里比较离线排序效果，触达后的增量需通过对照实验验证。</div>
       </div>
     </section>
 
@@ -202,14 +251,14 @@ onMounted(load)
       <PredictForm />
     </section>
 
-    <footer>
+    <footer v-if="model">
       <div>
-        模型：HistGradientBoosting · 验证集 ROC-AUC 0.6544 / PR-AUC 0.1196 · 5 折 CV 0.6590 ± 0.0049。
-        正例率仅 6.12%，AUC 0.65 属于合理水平，不应期待更高。
+        {{ model.model_type }} 验证集 ROC-AUC {{ model.metrics.roc_auc_holdout.toFixed(4) }}，
+        AP {{ model.metrics.pr_auc_holdout.toFixed(4) }}。
+        按用户分组的五折 ROC-AUC 为 {{ model.metrics.cv_roc_auc_mean.toFixed(4) }}
+        ± {{ model.metrics.cv_roc_auc_std.toFixed(4) }}。
       </div>
-      <div style="margin-top: 6px">
-        测试集没有标签，因此不对测试集报任何指标。任何声称测试集 AUC 的说法都需要解释数据来源。
-      </div>
+      <div>{{ model.caveat }}</div>
     </footer>
   </div>
 </template>

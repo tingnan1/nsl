@@ -59,6 +59,7 @@ a {
 }
 
 .section-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -202,6 +203,21 @@ tbody tr:hover {
   color: #f0c9a8;
   font-size: 12.5px;
   margin-bottom: 22px;
+}
+
+.budget-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.budget-options button {
+  min-width: 56px;
+  padding: 6px 12px;
 }
 
 .form-row {

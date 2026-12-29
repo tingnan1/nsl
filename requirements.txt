@@ -13,7 +13,7 @@ matplotlib>=3.9
 openpyxl>=3.1        # 生成 Excel 看板（dashboard/tmall_analytics.xlsx）
 
 # 机器学习
-scikit-learn>=1.5
+scikit-learn==1.9.1  # 与 joblib 训练产物的版本一致
 
 # API 服务
 fastapi>=0.110

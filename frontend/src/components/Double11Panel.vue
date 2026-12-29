@@ -34,8 +34,9 @@ const mult = (n) => (n == null ? '—' : Number(n).toFixed(2) + '×')
       </div>
     </div>
     <div class="note">
-      购买事件的放大倍数（88.98×）远高于行为总量（8.97×）：说明 1111 不只是「人变多了」，
-      更是单位行为的转化效率大幅提升。UV 等于全量用户，是因为这份数据的用户本来就是 11.11 买家。
+      购买事件占全部行为的比例从前七天的
+      {{ (data.prev_purchases_avg / data.prev_events_avg * 100).toFixed(2) }}% 升至当天的
+      {{ (data.day_purchases / data.day_events * 100).toFixed(2) }}%。同一用户可产生多次事件，不能据此计算用户转化率。
     </div>
   </div>
 </template>

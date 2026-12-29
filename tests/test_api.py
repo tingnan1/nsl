@@ -183,7 +183,7 @@ def test_model_info():
     # 常量特征必须已被剔除
     for dropped in ("p_has_buy", "p_last_buy_recency", "p_last_recency", "p_events"):
         assert dropped not in data["features"]
-    assert data["metrics"]["roc_auc_holdout"] == pytest.approx(0.6544, abs=1e-4)
+    assert data["metrics"]["roc_auc_holdout"] == pytest.approx(0.6592, abs=1e-4)
 
 
 def test_predict_known_pair():
@@ -194,23 +194,28 @@ def test_predict_known_pair():
     # 该样本在 train 中真实 label=1，p_buys=6。
     # 注意：这个数值绑定的是「全量训练集拟合」版本的 artifact。
     # 重新训练模型后必须同步更新这里的期望值（见 docs/PROJECT_REPORT.md 的产物说明）。
-    assert data["repurchase_probability"] == pytest.approx(0.153984, abs=0.002)
+    assert data["repurchase_probability"] == pytest.approx(0.166615, abs=1e-6)
     assert data["cold_start"] is False
     assert data["features"]["p_buys"] == 6
     assert set(data["features"]) == set(client.get("/api/model/info").json()["features"])
 
 
-def test_predict_orders_by_purchase_count():
-    """
-    理性检查：对同一商家，买过 6 次的用户概率应当高于从没买过的用户。
-    这不是在验证模型"正确"，而是在验证特征确实进了模型、没有接错列。
-    """
-    bought = client.post(
-        "/api/predict", json={"user_id": 34176, "merchant_id": 4356}).json()
-    never = client.post(
-        "/api/predict", json={"user_id": 1, "merchant_id": 3828}).json()
-    assert bought["features"]["p_buys"] > never["features"]["p_buys"]
-    assert bought["repurchase_probability"] > never["repurchase_probability"]
+def test_predict_matches_offline_features_for_user_with_late_click():
+    # 官方测试样本，在 1112 仍有点击。以下断言来自离线特征和 prediction_test.csv。
+    resp = client.post("/api/predict", json={"user_id": 309147, "merchant_id": 3839})
+    assert resp.status_code == 200
+    result = resp.json()
+    assert result["in_scope"]
+    assert result["features"]["p_clicks"] == 30
+    assert result["features"]["user_events"] == 951
+    assert result["features"]["user_active_days"] == 46
+    assert result["repurchase_probability"] == pytest.approx(0.176390, abs=1e-6)
+
+
+def test_predict_reports_out_of_scope_pair():
+    data = client.post("/api/predict", json={"user_id": 1, "merchant_id": 3828}).json()
+    assert not data["in_scope"]
+    assert "超出训练样本范围" in data["note"]
 
 
 def test_predict_rejects_out_of_range():

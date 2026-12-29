@@ -32,9 +32,8 @@ TABLE_DIR = PROJECT_ROOT / "outputs" / "tables"
 
 USER_MAX = 424_170
 SELLER_MAX = 4_995
-DOY_MIN, DOY_MAX = 131, 316
-N_DAYS = DOY_MAX - DOY_MIN + 1
-DOY_1111 = 315
+DOY_MIN, DOY_1111 = 131, 315
+N_DAYS = DOY_1111 - DOY_MIN + 1
 CHUNK_SIZE = 3_000_000
 
 KEY_FACTOR = 1_000_000
@@ -90,6 +89,8 @@ def scan_log(ukeys: np.ndarray) -> dict:
     )
 
     for chunk_index, chunk in enumerate(reader, start=1):
+        # 先截断再计算所有层级，避免 1112 的点击改变活跃天数和最近行为。
+        chunk = chunk.loc[chunk["day_of_year"].between(DOY_MIN, DOY_1111)]
         user = chunk["user_id"].to_numpy(dtype=np.int32)
         seller = chunk["seller_id"].to_numpy(dtype=np.int32)
         action = chunk["action_type"].to_numpy(dtype=np.int8)
@@ -231,7 +232,7 @@ def feature_dictionary() -> pd.DataFrame:
          "user_log", "近期成交新鲜度"),
         ("user_buys", "该用户在全站（所有商家）的购买事件数", "user_log", "用户整体购买力"),
         ("user_events", "该用户的全部行为事件数", "user_log", "用户活跃度"),
-        ("user_active_days", "该用户在 186 天内的活跃天数", "user_log", "用户粘性"),
+        ("user_active_days", "该用户在 0511 至 1111 期间的活跃天数", "user_log", "用户粘性"),
         ("seller_buys", "该商家被所有用户购买的事件数", "user_log", "商家体量"),
         ("seller_buyers", "该商家的去重购买用户数", "user_log", "商家客户盘子"),
         ("p_buys_share_of_user", "p_buys / user_buys，该商家占该用户购买的比例",

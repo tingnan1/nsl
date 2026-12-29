@@ -28,9 +28,9 @@ def read(path: pathlib.Path) -> str:
 #   事实表行数、去重用户数、有效窗口日均、复购率、模型指标
 EXPECTED = {
     "phase5_sql_analysis.md": ["54,925,330"],
-    "phase6_summary.md": ["54,925,330", "424,170", "296,893"],
+    "phase6_summary.md": ["54,925,330", "424,170", "296,893", "310,967", "4.29%"],
     "phase7_metrics.md": ["424,170", "6.12"],
-    "phase8_model.md": ["0.6544", "0.1196", "260,864", "0.05612", "0.6595"],
+    "phase8_model.md": ["0.6592", "0.1235", "260,864", "0.05645", "0.6579"],
 }
 
 
@@ -46,7 +46,7 @@ def test_report_contains_verified_numbers(filename, needles):
 def test_readme_states_core_scale():
     """README 是对外门面，核心规模数字必须与实测一致。"""
     text = read(ROOT / "README.md")
-    for needle in ("54,925,330", "424,170", "0.6544", "0.6595"):
+    for needle in ("54,925,330", "424,170", "0.6592", "0.6579"):
         assert needle in text, f"README 缺少 {needle}"
 
 
@@ -79,3 +79,46 @@ def test_bi_documentation_covers_effective_window():
     text = read(ROOT / "docs" / "bi_export.md")
     assert "effective" in text
     assert "296,893" in text or "296893" in text
+
+
+def test_holdout_metrics_and_budget_are_consistent():
+    meta = json.loads(read(MODELS / "repurchase_model_meta.json"))
+    assert meta["validation_unit"] == "user_id"
+    assert meta["feature_window_mmdd"] == [511, 1111]
+    assert meta["n_train_users"] == 212_062
+    assert meta["n_holdout_users"] == 63_619
+    metrics = meta["holdout_metrics_at_0_5"]
+    n = sum(metrics[key] for key in ("TP", "TN", "FP", "FN"))
+    assert n == meta["n_holdout_rows"] == 78_379
+    positives = metrics["TP"] + metrics["FN"]
+    for row in meta["holdout_budgets"]:
+        k = row["入选样本对"]
+        hits = row["命中正例"]
+        assert k == n * int(row["入选比例"].rstrip("%")) // 100
+        assert row["精确率"] == round(hits / k, 4)
+        assert row["召回率"] == round(hits / positives, 4)
+        assert row["相对随机提升"] == round(hits * n / (k * positives), 2)
+        assert row["较随机多命中"] == round(hits - positives * k / n)
+        assert hits <= row["入选样本对"]
+        assert 0 < row["去重用户数"] <= min(k, meta["n_holdout_users"])
+    assert meta["brier_score"] < meta["brier_baseline"]
+    assert set(r["特征"] for r in meta["top_features"]) <= set(meta["features"])
+
+
+def test_workbook_uses_current_holdout():
+    from openpyxl import load_workbook
+
+    meta = json.loads(read(MODELS / "repurchase_model_meta.json"))
+    wb = load_workbook(ROOT / "dashboard" / "tmall_analytics.xlsx", read_only=True, data_only=True)
+    try:
+        kpi = wb["核心指标"]
+        assert kpi["B18"].value == meta["holdout_metrics_at_0_5"]["ROC_AUC"]
+        assert kpi["B22"].value == pytest.approx(meta["brier_score"])
+        budget = wb["用户分层与模型"]
+        assert budget["C10"].value == "去重用户数"
+        for row, record in zip(budget.iter_rows(min_row=11, max_row=15, values_only=True),
+                               meta["holdout_budgets"], strict=True):
+            assert row[1:4] == (record["入选样本对"], record["去重用户数"], record["命中正例"])
+            assert row[4] == record["精确率"]
+    finally:
+        wb.close()

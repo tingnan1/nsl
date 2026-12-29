@@ -3,43 +3,22 @@
 [![CI](https://github.com/tingnan1/nsl/actions/workflows/ci.yml/badge.svg)](https://github.com/tingnan1/nsl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-基于天猫复购预测公开数据集的完整数据分析链路：**真实数据 → 清洗 → MySQL 星型模型 → SQL 分析 → Python 统计与可视化 → 运营指标体系 → 复购预测模型**。
+双十一买家中，哪些用户更可能回到同一家商家复购？本项目用 **54,925,330 条行为日志**分析用户与商家的互动，在有限名单预算下比较不同排序方法。
 
-> 数据来源：[阿里云天池「天猫复购预测」数据集](https://tianchi.aliyun.com/dataset/161265)（比赛公开数据，已脱敏）。
-> 本项目所有数字均由本地代码从这份数据实际计算得出，没有使用任何估算值、占位值或模拟数据。
+数据来自[阿里云天池「天猫复购预测」](https://tianchi.aliyun.com/dataset/161265)。日志覆盖 424,170 名双十一买家。复购标签由比赛提供，按**用户与商家的组合**统计。
 
-📄 **想一次看完结论，读 [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md)**（完整项目报告：摘要、关键发现、建模、工程实现、踩坑记录、局限）
-🎯 **只想知道该做什么，读 [docs/BUSINESS_INSIGHTS.md](docs/BUSINESS_INSIGHTS.md)**（5 条洞察，每条含发现 / 解释 / 可执行动作 / 可验证指标）
-📊 **想直接看数据，打开 [dashboard/tmall_analytics.xlsx](dashboard/tmall_analytics.xlsx)**（Excel 看板，双击即可，无需安装任何软件）
+[项目报告](docs/PROJECT_REPORT.md) · [运营建议](docs/BUSINESS_INSIGHTS.md) · [Excel 看板](dashboard/tmall_analytics.xlsx) · [模型评估](outputs/reports/phase8_model.md)
 
-![Excel 看板：核心指标](dashboard/preview_kpi.png)
+**快速查看**　下载 Excel 看板即可查看汇总指标和五档名单模拟，无需安装数据库。运行网页看板或复现训练请参考[本地运行说明](#8-怎么跑起来)。仓库不包含原始日志、个人配置和逐行预测文件。
 
-## 项目亮点
+## 1. 主要发现
 
-- **不是玩具数据**：5492 万条真实行为日志、424,170 个真实脱敏用户，全部指标由本地代码实际计算，附 19 项硬校验与字节级可复现的清洗产物。
-- **口径严谨到能抵抗追问**：把「购买用户占比恒为 100%」「加购→购买重叠率 100%」「准确率 93.88%」这些**看起来漂亮但没有信息量的假信号**主动标出来，并说明为什么不能用。
-- **数据库不是摆设**：9 张主表 + 3 张物化聚合表，`date_key` 分区裁剪实测生效；11 条分析查询逐条 `EXPLAIN` 审计，并实测出「全期累计查询要 376 秒」——因此接口改为读物化表（59 s → 0.004 s）。
-- **模型给的是可执行结论**：不只报 AUC，还给业务换算——只触达前 10% 人群能多捞 **654 个真实复购用户**（随机挑选的 2.37 倍），同时说明概率校准的边界（Brier 只比基准线好 2.3%，不能当单人承诺）。
-- **工程化程度**：34 项测试 + GitHub Actions CI（lint / 构建 / 单测）+ ruff 全绿 + 环境自检脚本，克隆下来按 README 步骤可复现。
+- **复购名单**。按用户留出验证集，选分数最高的 10% 样本对，覆盖 7,364 名用户，命中 1,177 个复购样本对。命中率为 15.02%，是随机基线的 2.44 倍。实际触达产生的增量需通过实验测量。
+- **用户分层**。双十一前有全站购买记录的样本复购率为 6.40%，无记录组为 4.90%。分组与复购存在关联，用户活跃度等因素也可能影响差异。
+- **数据边界**。所有用户都在双十一当天购买过，不能用这批样本估计全站购买转化率。次日只有 46 条点击，日均指标和模型特征均截至双十一当天。
+- **工程实现**。Python 分块扫描日志，MySQL 星型模型提供业务数据，FastAPI 和 Vue 3 支持分析、名单模拟和单对打分。训练、接口和 Excel 看板共用模型元数据。
 
----
-
-## 1. 项目解决了什么
-
-电商运营的核心问题之一是：**11.11 当天买过我的人，之后还会不会回来复购？** 这个项目用 5492 万条真实用户行为日志，把「看数据 → 出指标 → 建模型」这条链路完整跑通，并如实标出每一步的**口径限制**。
-
-项目同时记录了 5 个实际遇到的工程问题及其定位过程与解法（中文计算机名导致 mysqld 无法启动、分区裁剪失效、带索引装载慢 28 倍、PowerShell 脚本编码、LOAD DATA 中文路径）。
-
-### 具体回答的问题
-
-1. 这份数据的规模、结构、质量到底如何？有没有断档、缺失、异常？
-2. 用户行为在 186 天里的趋势是什么？双十一当天的强度是平日的多少倍？
-3. 点击 / 加购 / 收藏 / 购买四类行为的结构与人群重叠情况如何？（哪些重叠率是假信号？）
-4. 用户、商家、品类的分布有多集中？头部占多少？
-5. 哪些指标**算不出来**？为什么算不出来？（9 项指标已被明确排除）
-6. 在双十一买过之后，谁更可能再次购买？分群差异有多大，是不是噪声？
-7. 能不能用模型把「更可能复购的人」排到前面？排序能力和绝对概率分别有多可信？
-8. 把这些结论搬进可用的系统需要什么？接口要几秒、看板长什么样？
+![Excel 看板核心指标](dashboard/preview_kpi.png)
 
 ## 2. 数据规模（实测）
 
@@ -53,7 +32,7 @@
 行为类型分布（实测）：点击 48,550,713 / 加购 76,750 / 购买 3,292,144 / 收藏 3,005,723。
 `brand_id` 缺失 91,015 条——**导入时用 `NULLIF` 转 NULL，绝不能写成 0**，否则「缺失」会变成「真实的零」。
 
-## 3. 完成度
+## 3. 项目交付情况
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
@@ -62,11 +41,11 @@
 | Phase 5 | SQL 分析（窗口函数、帕累托、分区裁剪） | ✅ 11 个章节，与 Python 结果交叉验证一致 |
 | Phase 6 | Python 统计与可视化 | ✅ 11 张表 / 10 张图 / 报告 |
 | Phase 7 | 运营指标体系 | ✅ 指标字典 + 5 张表 + 报告 |
-| Phase 8 | 复购预测建模 | ✅ HGB ROC-AUC 0.6544，5 折 CV 0.6590 |
+| Phase 8 | 复购预测建模 | ✅ HGB ROC-AUC 0.6592，按用户五折 CV 0.6578 |
 | Phase 9 | Power BI Dashboard | 🔶 数据导出完成（9 张 CSV），.pbix 需本机 Power BI Desktop |
-| Phase 10 | FastAPI 后端 | ✅ 12 个接口，全部查真实数据库 |
-| Phase 11–12 | Vue 3 前端 + 联调 | 🔶 看板完成、8 个接口全部接通（构建通过），待人工过一遍页面 |
-| Phase 13–15 | 测试、部署、报告 | ✅ 40 项测试 / 单端口部署 / 完整项目报告（演示 PPT 按需求暂不做） |
+| Phase 10 | FastAPI 后端 | ✅ 12 个接口，读取 MySQL 与模型产物 |
+| Phase 11–12 | Vue 3 前端 + 联调 | ✅ 看板构建、名单模拟和预测交互已验证 |
+| Phase 13–15 | 测试、部署、报告 | ✅ 单元与集成测试、单端口部署、项目报告 |
 
 ## 4. 关键发现（都可复现）
 
@@ -76,7 +55,7 @@
 
 这意味着：`购买用户占比 = 100%` 是抽样口径的必然结果，**没有信息量**，谁把它当转化率讲都是错的。
 
-### 4.2 日志在 1111 就结束了
+### 4.2 特征窗口截至 1111
 
 1112 只有 **46 行、0 次购买**。所以**无法用本日志构造「1111 之后是否再购买」的标签**——复购标签只能沿用比赛方给出的 `label`（其观测窗口不在我们拿到的数据里）。这直接决定了 Phase 8 的建模方式：特征只能用 1111 及之前的行为。
 
@@ -87,7 +66,7 @@
 | 0519 | 18,430 | -4.22% |
 | **0520** | **225,198** | **+1121.91%** |
 
-前 9 天日均仅 21,680 条，之后日均 309,210 条。判断为早期数据采集覆盖不完整，**「全期日均」会严重低估后半段强度**。
+0511 至 0519 日均 21,680 条，没有点击记录。0520 至 1111 日均 310,967 条。日志无法确定跳变原因，趋势比较应分段。
 
 ### 4.4 双十一：购买放大 88.98 倍，远超行为总量的 8.97 倍
 
@@ -96,18 +75,18 @@
 | 行为条数 | 1,179,264 | 10,582,633 | 8.97× |
 | 购买事件 | 13,749 | 1,223,354 | **88.98×** |
 
-说明 1111 不只是「人变多」，更是**单位行为的转化效率大幅提升**。
+购买事件占全部行为的比例由前七天的 1.17% 上升至当天的 11.56%。同一用户可能有多次购买事件，不能由此推断用户转化率。
 
-### 4.5 老客复购率显著高于新客
+### 4.5 有全站购买记录的样本复购率更高
 
-| 分层（1111 前是否购买） | 样本数 | 复购率 |
+| 分层（1111 前全站是否购买） | 样本数 | 复购率 |
 |---|---|---|
 | 老客（有购买） | 211,874 | **6.40%** |
 | 新客（无购买） | 48,990 | 4.90% |
 
-相差 +1.50 个百分点。**这是相关性，不是因果**——老客可能本身需求就更强，要判断因果需要对照实验，本数据做不到。
+两组相差 1.50 个百分点。按用户聚类的近似 95% 置信区间为 [1.28, 1.72] 个百分点。分层反映用户在平台上的购买记录，不能据此判断是否为某家店的老客。详见[分群报告](outputs/reports/phase7_metrics.md)。
 
-### 4.6 商家复购率随体量上升，但小样本会造假极值
+### 4.6 不同样本量下的商家复购率
 
 | 商家样本量分组 | 商家数 | 平均复购率 | 最高复购率 |
 |---|---|---|---|
@@ -116,33 +95,28 @@
 | 30–99 | 927 | 5.22% | 43.24% |
 | **<30（不参与排名）** | 479 | 5.57% | **52.94%** |
 
-样本量 <30 的组里出现 52.94% 的极端复购率——这正是小样本噪声，**印证了「小样本不参与排名」这条规则的必要性**。
+小样本组出现了 52.94% 的极端值。默认只给样本量达到 30 的商家排名，降低小样本波动的影响。
 
 ## 5. 复购预测模型
 
-| 模型 | ROC-AUC | PR-AUC | 按正例率定阈后的 F1 |
-|---|---|---|---|
-| 基线：全预测 0 | 0.5000 | 0.0612 | 0.1153（假象，见报告） |
-| 基线：规则排序 | 0.5530 | 0.0826 | 0.1212 |
-| 逻辑回归 | 0.6227 | 0.1054 | 0.1454 |
-| 随机森林 | 0.6396 | 0.1117 | 0.1536 |
-| **梯度提升 HGB** | **0.6544** | **0.1196** | **0.1665** |
+官方训练集有 212,062 名用户，测试集有 212,108 名，用户交集为空。内部验证同样**按用户划分**，留出 63,619 名用户的 78,379 个样本对。同一用户的不同商家记录始终在同一侧。行为特征仅用 0511 至 1111 的 54,925,284 条日志。
 
-5 折交叉验证 ROC-AUC **0.6590 ± 0.0049**。只触达分数最高 10% 人群时，精确率 0.1448、召回率 0.2367，是随机挑选的 **2.37 倍**。
+| 模型 | ROC-AUC | 平均精确率 AP | 固定名额 F1 |
+|---|---:|---:|---:|
+| 常量分数 | 0.5000 | 0.0617 | 0.0612 |
+| 购买次数、占比和收藏规则 | 0.5529 | 0.0853 | 0.1259 |
+| 逻辑回归 | 0.6230 | 0.1054 | 0.1478 |
+| 随机森林 | 0.6442 | 0.1137 | 0.1557 |
+| **梯度提升 HGB** | **0.6592** | **0.1235** | **0.1721** |
 
-**AUC 0.65 不算高，如实说明原因**：正例率只有 6.12%，且特征窗口只到 1111，而复购行为发生在窗口之外，这份数据能提供的信息本身有限。
+固定名额按训练子集正例率确定，每种方法均选 4,775 对。同分时按固定随机种子 42 排序，常量分数相当于一次随机抽取。报告和 API 里的 PR-AUC 用 scikit-learn 的平均精确率（AP）计算。
 
-建模时剔除的特征也值得注意：`p_has_buy`、`p_last_buy_recency`、`p_last_recency` 在全部 260,864 个训练样本和 261,477 个测试样本上都是常量——因为所有样本都满足「已在该商家买过」。
+- **稳定性**。按用户随机分折，第一轮五折 ROC-AUC 为 0.6578 ± 0.0034。五折重复三轮为 **0.6579 ± 0.0054**，± 表示折间标准差。商家可跨折，本次也没有跨期验证。
+- **名单效果**。验证集前 10% 共 7,837 对，命中 1,177 个正例，随机抽取期望命中 483.3 个。约 694 对的离线差额不能解释为新增人数。看板支持 1%、5%、10%、20%、50% 五档比较。
+- **概率校准**。Brier 分数 0.05645，常数基准 0.05787。十分位分组最大偏差为 1.05 个百分点。建议用分数排序，避免对个人作概率承诺。
+- **部署模型**。[模型元数据](outputs/models/repurchase_model_meta.json)记录特征顺序、版本和验证结果。部署与测试集预测均使用全量训练集重拟合的模型。测试集没有标签，不报告测试集效果。
 
-**产物口径**：仓库里的 `outputs/models/repurchase_model.joblib`（703 KB，已入库）是**全量训练集**拟合的版本，与 `prediction_test.csv` 同源；上表的 holdout 指标来自 **70% 训练集**那一版。两者都对，但引用时不能张冠李戴。同目录的 `repurchase_model_meta.json` 记录了特征列表、训练行数、正例率、两套阈值下的指标和库版本，克隆下来不用重训就能核对。
-
-**概率校准**（比 AUC 更能说明能不能用）：Brier 分数 **0.05612**，优于常数基准线 0.05742（改善 2.3%）。按预测概率十分位分组，十个分位的**偏差绝对值最大只有 0.0074**，最高分位预测 13.89%、实际 14.48%——**概率本身基本可信**。但 Brier 改善幅度小，说明大多数样本都贴近 6.12% 的基准率，**绝对区分度有限**。结论：可做相对排序与期望人数估算，不宜当单个用户的精确承诺。详见 [phase8_model.md](outputs/reports/phase8_model.md) 第 6 节。
-
-**业务价值**：只触达前 10% 人群（7,826 人），模型命中 1,133 个真实复购用户；同样人数随机挑选只能命中约 478 个——**同样的触达预算，多捞回 654 个真实复购用户**（2.37 倍）。收窄到前 1% 时精确率是基准率的 3.72 倍。
-
-**稳健性**：5 折 × 3 轮共 15 次重复评估，ROC-AUC 均值 **0.6595 ± 0.0038**，极差仅 0.0148。这不是某次数据划分撞出来的高值。
-
-**共线性**：`seller_buys` 与 `seller_buyers` 的 VIF 分别为 20.60 / 20.47、相关系数 0.974——它们正好是重要性排名前二的特征，所以 permutation 重要性在这两者之间被摊薄，不能只看单个数字判断特征价值。
+更多结果见[建模报告](outputs/reports/phase8_model.md)，包括校准曲线、特征重要性与共线性分析。
 
 ## 6. 数据库设计
 
@@ -153,7 +127,7 @@
 - **按 `date_key` 分区**（不是按 `month`）：实测按 `month` 分区时，`date_key` 上的范围条件无法裁剪，`EXPLAIN` 显示 8 个分区全扫；改成 `RANGE(date_key)` 后只扫 `p11`，且 `Using index`。
 - **`dim_date.is_weekend` 故意留 NULL**：数据没有年份，无法确定星期几。没有确凿出处就不编造。
 
-### 6.1 执行计划审计：把「性能」从感觉变成证据
+### 6.1 SQL 执行计划与耗时
 
 `python/explain_audit.py` 把 `sql/analysis.sql` 拆成 11 条查询逐条 `EXPLAIN` 并实测耗时，结果写在 [phase5_explain_audit.md](outputs/reports/phase5_explain_audit.md)：
 
@@ -167,7 +141,7 @@
 
 **0 条问题、3 条关注、8 条 OK**：没有百万行级的 `type=ALL` 全表扫描，日期范围查询的分区裁剪全部生效。3 条「关注」都是 `GROUP BY` 后排序取 TOP N 带来的临时表与文件排序——聚合语义的必要代价，不是索引缺失。
 
-**结论：瓶颈不在 SQL 写法，而在「全期累计」口径本身。** 这类查询必须扫完 5492 万行才能给一个数字，加索引救不了。所以接口改为读物化表：**59 s → 0.004 s、376 s → 0.04 s、51 s → 0.03 s**。代价是数据更新后必须重算，因此 `build_aggregates.sql` 末尾带一致性断言，防止物化表悄悄过期。
+查询即使命中覆盖索引，全期累计时仍需读取大量历史记录。总览、行为结构和每日趋势接口改为读取物化结果，接口耗时见 §8.5。上表为分析 SQL 的独立测量，不能与 API 计时直接比较。数据更新后应重建聚合表并重启后端，刷新内存缓存。
 
 最终规模：数据 2.7 GB + 索引 5.3 GB。
 
@@ -201,7 +175,7 @@
 ├─ api/
 │  └─ main.py                     # Phase 10 FastAPI 后端（12 个接口）
 ├─ frontend/                      # Phase 11 Vue 3 看板
-│  ├─ src/App.vue                 # 主页面（拉取 8 个接口）
+│  ├─ src/App.vue                 # 主页面与名单模拟
 │  ├─ src/components/             # KPI 卡、趋势图、行为条、表格、预测表单
 │  ├─ vite.config.js              # /api 代理到 127.0.0.1:8000
 │  └─ package.json
@@ -209,10 +183,12 @@
 │  ├─ tmall_analytics.xlsx        # Excel 看板（双击可开，6 个工作表）
 │  └─ preview_kpi.png / preview_trend.png   # 看板预览图
 ├─ tests/
-│  ├─ test_units.py               # 10 项单元测试（类型转换、特征顺序、静态路由）
-│  ├─ test_reports.py             # 8 项交付物一致性测试（报告里的关键数字）
-│  ├─ test_export_bi.py           # 6 项 BI 导出逻辑测试（日期补零、购买率、effective）
-│  └─ test_api.py                 # 16 项集成测试（直连真实 5492 万行）
+│  ├─ test_units.py               # 接口、特征口径与静态路由
+│  ├─ test_model_pipeline.py      # 截止日、固定预算、按用户分折
+│  ├─ test_metrics_kpi.py         # 分群标准误和事件数核对
+│  ├─ test_reports.py             # 报告、模型元数据与看板
+│  ├─ test_export_bi.py           # BI 导出逻辑
+│  └─ test_api.py                 # 真实 MySQL 集成测试
 ├─ .github/workflows/ci.yml       # CI：lint + 前端构建 + 单元测试
 ├─ docs/
 │  ├─ PROJECT_REPORT.md           # 完整项目报告（一页看懂 + 全链路结论）
@@ -223,7 +199,8 @@
 ├─ outputs/
 │  ├─ reports/                    # 分析报告（入库）
 │  ├─ charts/                     # 图表（入库）
-│  ├─ tables/ logs/ models/       # 中间产物（.gitignore 忽略）
+│  ├─ models/                    # 模型及验证元数据（入库）
+│  └─ tables/ bi/                 # 可重建的中间表和导出数据
 ├─ start_all.cmd / .ps1          # 一键启动：MySQL → 等就绪 → API → 等健康检查 → 浏览器
 ├─ start_mysql.cmd / .ps1         # 免管理员启动本地 MySQL
 ├─ start_api.cmd                  # 启动 FastAPI 后端
@@ -233,7 +210,7 @@
 
 ## 8. 怎么跑起来
 
-**最快的方式：双击 `start_all.cmd`** —— 它会检查 MySQL（没起就自动拉起）→ 等 3306 就绪 → 拉起 API → 等健康检查通过 → 打开浏览器；任何一步失败都会指明是哪一步。命令行下加 `-NoBrowser` 可只起服务：
+**已完成导入、聚合与前端构建后**，双击 `start_all.cmd`。它会检查 MySQL（没起就自动拉起）→ 等 3306 就绪 → 拉起 API → 等健康检查通过 → 打开浏览器；任何一步失败都会指明是哪一步。命令行下加 `-NoBrowser` 可只起服务：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start_all.ps1 -NoBrowser
@@ -243,15 +220,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start_all.ps1 -NoBrowser
 
 ### 8.1 环境
 
-Python 3.13 + `.venv`；MySQL 8.0.46。
+本机使用 Python 3.13、MySQL 8.0.46 和 Node.js 22。首次安装从项目根目录运行以下命令。已有虚拟环境和配置时跳过对应步骤。
 
 ```powershell
+py -3.13 -m venv .venv
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-依赖：pandas 3.0.6、numpy 2.5.4、pyarrow 26.0.0、matplotlib 3.11.2、scikit-learn 1.9.1。
+在 `.env` 中填写本机的数据库连接参数。已验证依赖包括 pandas 3.0.6、numpy 2.5.4、pyarrow 26.0.0、matplotlib 3.11.2、scikit-learn 1.9.1。
 
 ### 8.2 数据清洗（Phase 3）
+
+从[天池数据集](https://tianchi.aliyun.com/dataset/161265)下载 format1 数据，将第 2 节列出的四个 CSV 放入 `data/raw/tmall/data_format1/`。以下命令均在项目根目录执行。
 
 ```powershell
 .\.venv\Scripts\python.exe python\probe_tmall_data.py
@@ -262,16 +243,17 @@ Python 3.13 + `.venv`；MySQL 8.0.46。
 
 ### 8.3 建库导入（Phase 4）
 
+已有 MySQL 实例时直接使用。仓库的 `start_mysql.cmd` 适用于已初始化、数据目录位于项目上一级的本地实例，可用 `MYSQL_DATA_DIR` 覆盖位置。该脚本在前台运行，后续命令请另开 PowerShell 窗口。
+
+**仅首次建库或明确需要重建时运行导入。** `create_table.sql` 会清空同名表，请先确认目标为项目专用数据库。下面用 MySQL 客户端的 `source` 执行脚本，每次按提示输入密码。按本机配置调整账号、地址和端口。
+
 ```powershell
-.\start_mysql.cmd                          # 起数据库（免管理员，前台运行）
-
-$env:MYSQL_PWD = '<你的密码>'
 $mysql = "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
-
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 < sql\create_table.sql
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 --local-infile=1 < sql\load_data.sql
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 < sql\build_dims.sql
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 < sql\verify_data.sql
+$mysqlArgs = @("-u", "root", "-p", "-h", "127.0.0.1", "-P", "3306", "--default-character-set=utf8mb4")
+& $mysql @mysqlArgs --execute="source sql/create_table.sql"
+& $mysql @mysqlArgs --local-infile=1 --execute="source sql/load_data.sql"
+& $mysql @mysqlArgs --execute="source sql/build_dims.sql"
+& $mysql @mysqlArgs --execute="source sql/verify_data.sql"
 ```
 
 > **必须从项目根目录执行**（脚本用的是相对路径）。项目路径含中文时，`LOAD DATA` 用绝对路径会打不开文件。
@@ -281,7 +263,7 @@ $mysql = "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
 ### 8.4 分析与建模（Phase 5–8）
 
 ```powershell
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 < sql\analysis.sql
+& $mysql @mysqlArgs --execute="source sql/analysis.sql"
 
 .\.venv\Scripts\python.exe python\analysis_stats.py
 .\.venv\Scripts\python.exe python\metrics_kpi.py
@@ -294,7 +276,7 @@ $mysql = "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
 先把物化聚合表建一次（数据不变时只需一次）：
 
 ```powershell
-& $mysql -u root -h 127.0.0.1 -P 3306 --default-character-set=utf8mb4 < sql\build_aggregates.sql
+& $mysql @mysqlArgs --execute="source sql/build_aggregates.sql"
 ```
 
 然后启动服务：
@@ -317,19 +299,19 @@ $mysql = "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
 | `GET /api/double11` | 1111 vs 前 7 日均值 |
 | `GET /api/segments` | 老客/新客 × 复购率 |
 | `GET /api/merchant-health?min_samples=30` | 商家健康度（小样本自动排除） |
-| `GET /api/model/info` | 模型类型、特征列表、指标 |
+| `GET /api/model/info` | 模型类型、特征列表、验证指标、五档名单统计 |
 | `POST /api/predict` | 输入 `{user_id, merchant_id}`，返回复购概率 |
 | `GET /api/sample-pairs?label=1` | 带真实标签的示例样本对 |
 
-**性能处理**：`COUNT(DISTINCT user_id)` 在 5492 万行上要 100 秒以上，直接放进接口不可用。所以把 4 行的动作聚合、2 行的分层聚合、186 行的日聚合**物化成表**（`sql/build_aggregates.sql`），并给排名接口加内存缓存。实测：`/api/actions` 100s → **0.04s**，`/api/daily` 58s → **0.03s**，`/api/overview` 36s → **0.004s**。
+**历史性能实测**：`COUNT(DISTINCT user_id)` 在 5492 万行上要 100 秒以上，直接放进接口不可用。所以把 4 行的动作聚合、2 行的分层聚合、186 行的日聚合**物化成表**（`sql/build_aggregates.sql`），并给排名接口加内存缓存。品类和商家排名首次请求仍需扫描历史数据，可能需要数分钟。实测：`/api/actions` 100s → **0.04s**，`/api/daily` 58s → **0.03s**，`/api/overview` 36s → **0.004s**。
 
-**预测接口的真实性**：特征由 SQL 现算（不是硬编码），特征顺序从 `features_train.csv` 表头推导，与训练时完全一致。示例：`user_id=34176, merchant_id=4356`（真实 label=1）→ 预测 0.1789。
+**预测接口**从 MySQL 现算特征，按模型内保存的列名排序，并与元数据交叉核对。示例 `34176 × 4356` 的分数为 0.166615。若双十一当天该用户没有在这家店购买，接口返回 `in_scope=false` 并提示外推风险。
 
 ### 8.6 启动前端看板（Phase 11）
 
 ```powershell
 cd frontend
-npm install          # 首次需要，34 个包
+npm ci              # 按锁文件安装依赖
 cd ..
 .\start_frontend.cmd
 ```
@@ -338,30 +320,20 @@ cd ..
 
 Vite 已把 `/api/*` 代理到 `127.0.0.1:8000`（见 `frontend/vite.config.js`），所以不需要处理跨域。
 
-看板包含：全局 KPI、每日趋势（对数纵轴，跨三个数量级）、双十一对比、行为结构、用户分层复购率、品类/商家 TOP10、商家健康度、单对复购概率预测（可一键取真实样本）。
+看板包含：全局 KPI、每日趋势（对数纵轴，跨三个数量级）、双十一对比、行为结构、用户分层复购率、品类/商家 TOP10、商家健康度、复购名单模拟、单对复购概率预测（可一键取真实样本）。
 
-前端不依赖任何图表库，趋势图是手写 SVG，所以打包后只有 **85.6 kB JS（gzip 34 kB）**。
+### 8.7 跑测试
 
-### 8.7 跑测试（Phase 13）
+静态路由测试使用前端构建产物。首次测试前按 §8.6 安装前端依赖。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests -v            # 全部 40 项（约 2.5 分钟）
-.\.venv\Scripts\python.exe -m pytest -m "not integration" -v   # 只跑单元测试（约 2 秒）
-.\.venv\Scripts\python.exe -m ruff check .               # 代码检查
+npm --prefix frontend run build
+.\.venv\Scripts\python.exe -m pytest tests -v
+.\.venv\Scripts\python.exe -m pytest -m "not integration" -v
+.\.venv\Scripts\python.exe -m ruff check .
 ```
 
-代码检查用 ruff（规则见 `ruff.toml`，`E/F/W` 忽略行宽），当前 `All checks passed`。
-
-**测试分两层：**
-
-| 层 | 数量 | 是否需要数据库 | 跑多长时间 | CI |
-|---|---|---|---|---|
-| 单元测试 `tests/test_units.py` | 10 | 否 | ~1.7 s | ✅ 跑 |
-| 交付物测试 `tests/test_reports.py` | 8 | 否 | ~0.05 s | ✅ 跑 |
-| 导出逻辑测试 `tests/test_export_bi.py` | 6 | 否 | ~0.5 s | ✅ 跑 |
-| 集成测试 `tests/test_api.py` | 16 | 是（真实 5492 万行） | ~2.5 分钟 | ⬜ 跳过 |
-
-单元测试保护三处最容易静默出错的地方：`Decimal` 类型转换（转错会让 JSON 里出现字符串数字）、**特征列顺序**（sklearn 按位置读，顺序错了不报错只给错预测）、SPA 兜底路由（不能吞掉 `/api`）。
+CI 运行无需 MySQL 的测试，覆盖时间边界、同分排序、用户隔离、接口类型、模型与报表一致性。真实库集成测试另行在本地运行。
 
 集成测试**不打桩、直连真实数据库**，断言绑定的数字来自三套实现的交叉验证：
 | 断言 | 期望值 |
@@ -373,11 +345,11 @@ Vite 已把 `/api/*` 代理到 `127.0.0.1:8000`（见 `frontend/vite.config.js`�
 | 老客 / 新客复购率 | 6.40%（211,874 样本）/ 4.90%（48,990 样本） |
 | 品类 TOP1 / 累计 TOP10 | cat_1213 95,353 次 / 23.21% |
 | 商家 TOP1 | seller 3828，18,877 次、11,093 买家 |
-| 预测（34176 × 4356） | 0.153984 ± 0.002 |
+| 预测（34176 × 4356） | 0.166615 ± 0.000001 |
 
 数据库不可用时集成测试模块 **skip 而不是 fail**——环境问题不该被误判成代码回归。
 
-### 8.10 环境自检
+#### 环境自检
 
 换机器 / 重装后先跑这个，一把定位环境问题：
 
@@ -441,7 +413,7 @@ cd ..
 | `bi_label_distribution.csv` | 2 | 一个标签 |
 | `bi_predictions_test.csv` | 261,477 | 一个样本对（概率 + 十分位） |
 
-建模建议、推荐页面和**必须注意的 6 条口径**见 [docs/bi_export.md](docs/bi_export.md)。
+建模建议、推荐页面和**指标口径与限制**见 [docs/bi_export.md](docs/bi_export.md)。
 
 导出后核对过的一致性：每日合计 54,925,330 事件 / 3,292,144 购买、1111 单日 10,582,633 / UV 424,170、品类 TOP1 cat_1213 95,353、商家 TOP1 seller 3828 18,877 / 11,093 买家、预测概率均值 0.0610。
 
@@ -459,7 +431,7 @@ cd ..
 | 每日趋势 | 186 天明细 + 对数轴折线图（线性轴会被 1111 的 1,058 万条压平） |
 | 行为结构 | 四类行为的件数与去重用户数 + 柱状图 |
 | 品类与商家 TOP10 | 两张排名表 + 品类柱状图，附集中度解读 |
-| 用户分层与模型 | 老客/新客复购率、不同触达预算下的命中人数 |
+| 用户分层与模型 | 老客/新客复购率、各档入选样本对、去重人数及命中正例 |
 | 数据说明 | 10 条口径限制，先看这里再看数字 |
 
 看板数据来自 `outputs/bi/` 的宽表和 `outputs/models/repurchase_model_meta.json`，所以要先跑 8.9 和建模步骤。
@@ -502,7 +474,7 @@ cd ..
 
 `data/` 目录不入库（体积大且受比赛条款约束）。复现时从天池下载原始数据放到 `data/raw/tmall/data_format1/`，按 §8 顺序执行即可。
 
-仓库里已包含**训练好的模型产物**（`outputs/models/`，703 KB）与分析报告/图表，所以至少 `/api/predict` 可以在没有 `data/` 的情况下跑通（其余接口需要数据库）。
+已提供模型、报告和 Excel 看板。无需数据库即可查看报告、看板及 `/api/model/info`。单对预测接口 `/api/predict` 依赖 MySQL 的行为和画像数据。重建 Excel 只需完整的 `outputs/bi/` 导出与本次模型元数据。
 
 ## 13. 许可证
 

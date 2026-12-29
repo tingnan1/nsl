@@ -17,13 +17,12 @@ const isOld = (r) => r.segment.includes('老客')
           {{ r.repurchase_rate }}<span class="unit">%</span>
         </div>
         <div class="sub">
-          样本 {{ fmt(r.samples) }} 条，其中复购 {{ fmt(r.repurchase) }} 条
+          {{ fmt(r.samples) }} 个样本对，其中复购 {{ fmt(r.repurchase) }} 对
         </div>
       </div>
     </div>
     <div class="note">
-      <strong>这是相关性，不是因果。</strong>老客复购率高可能来自更强的品类需求或更深的信任，
-      也可能只是老客本身更活跃；要判断因果需要对照实验，本数据做不到。
+      按双十一前的全站购买记录分组。复购率按用户与商家组合计算，组间差异不能直接解释为因果关系。
     </div>
   </div>
 </template>

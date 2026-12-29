@@ -8,7 +8,7 @@ Phase 7：运营指标计算
     全部 424,170 个用户都在 1111 当天有购买，所以「全期最近一次购买 R」恒为 0，
     毫无区分度。真正有信息量的是 R_pre：「1111 之前是否有购买、多久前买过」。
     因此本项目用「1111 前是否购买」作为核心用户分层维度，并交叉官方 label
-    计算分群复购率——这是一个能直接喂给 Phase 8 的可解释特征。
+    计算分群复购率。标签派生的统计量不进入模型。
 
 输出：
     outputs/tables/{action_overlap,seg_prior_purchase,user_recency_pre,
@@ -70,6 +70,7 @@ def scan() -> dict:
     pair_total = 0
     PAIR_COMPACT_AT = 8_000_000
 
+    purchases_1111 = 0
     total_rows = 0
     brand_null = 0
 
@@ -116,6 +117,7 @@ def scan() -> dict:
                     brand[bm], minlength=BRAND_MAX + 1)
 
             # 1111 之前的购买：用于 R_pre
+            purchases_1111 += int((bd == DOY_1111).sum())
             pre = bd < DOY_1111
             if pre.any():
                 pre_bu = bu[pre]
@@ -142,6 +144,7 @@ def scan() -> dict:
 
     return {
         "total_rows": total_rows,
+        "purchases_1111": purchases_1111,
         "brand_null": brand_null,
         "events_by_action": events_by_action,
         "purchases_by_user": purchases_by_user,
@@ -153,7 +156,7 @@ def scan() -> dict:
         "seller_buyers": seller_buyers,
         "seller_buyer_pairs": int(keys.size),
         "uv_by_day": day_user.sum(axis=1),
-        "days_active_per_user": day_user.sum(axis=0),
+        "days_active_per_user": day_user[:EFFECTIVE_DAYS].sum(axis=0),
         "users_by_action": users_by_action,
     }
 
@@ -172,11 +175,12 @@ def self_check(r: dict) -> list[tuple[str, str, str, str]]:
     # 1111 前购买 + 1111 当天购买 应等于全部购买事件
     total_purchase = int(r["purchases_by_user"].sum())
     pre = int(r["pre_purchases_by_user"].sum())
+    on_day = r["purchases_1111"]
     checks.append((
         "全期购买事件 == 1111前购买 + 1111当天购买？",
         f"{EXPECTED_ACTIONS[2]:,}",
-        f"pre={pre:,}（仅校验总数 {total_purchase:,}）",
-        "PASS" if total_purchase == EXPECTED_ACTIONS[2] and pre <= total_purchase else "FAIL",
+        f"{pre:,} + {on_day:,} = {pre + on_day:,}",
+        "PASS" if total_purchase == EXPECTED_ACTIONS[2] == pre + on_day else "FAIL",
     ))
     return checks
 
@@ -190,6 +194,16 @@ def hhi(counts: np.ndarray) -> tuple[float, float]:
     h = float((share ** 2).sum() * 10000)
     top10 = float(np.sort(counts)[::-1][:10].sum() / total * 100)
     return round(h, 2), round(top10, 2)
+
+
+def clustered_rate_se(pairs: pd.DataFrame) -> float:
+    """按样本对计算复购率。对同一用户的残差求和后计算聚类稳健标准误。"""
+    by_user = pairs.groupby("user_id")["label"].agg(["sum", "size"])
+    g = len(by_user)
+    if g < 2:
+        raise ValueError("估计标准误至少需要两个用户")
+    residual = by_user["sum"] - pairs["label"].mean() * by_user["size"]
+    return math.sqrt(g / (g - 1) * residual.dot(residual)) / len(pairs)
 
 
 def build_tables(r: dict) -> dict[str, pd.DataFrame]:
@@ -232,6 +246,8 @@ def build_tables(r: dict) -> dict[str, pd.DataFrame]:
         rep = int(sub["label"].sum())
         seg_rows.append({
             "分层": name,
+            "用户数": sub["user_id"].nunique(),
+            "聚类标准误": clustered_rate_se(sub),
             "样本数": n,
             "占样本%": round(n * 100 / len(train), 2),
             "复购样本数": rep,
@@ -239,6 +255,8 @@ def build_tables(r: dict) -> dict[str, pd.DataFrame]:
         })
     seg_rows.append({
         "分层": "全样本",
+        "用户数": train["user_id"].nunique(),
+        "聚类标准误": clustered_rate_se(train),
         "样本数": len(train),
         "占样本%": 100.0,
         "复购样本数": int(train["label"].sum()),
@@ -247,6 +265,7 @@ def build_tables(r: dict) -> dict[str, pd.DataFrame]:
     tables["seg_prior_purchase"] = pd.DataFrame(seg_rows)
 
     # ---- 3. R_pre 分布（1111 前最近一次购买距 1111 的天数）----
+    active = r["days_active_per_user"] > 0
     pre_users = r["last_pre_doy"] > 0
     recency = DOY_1111 - r["last_pre_doy"][pre_users].astype(np.int32)
     buckets = [
@@ -260,7 +279,7 @@ def build_tables(r: dict) -> dict[str, pd.DataFrame]:
             "R_pre 区间": name,
             "用户数": int(((recency >= low) & (recency <= high)).sum()),
         })
-    rows.append({"R_pre 区间": "1111前无购买", "用户数": int((~pre_users).sum())})
+    rows.append({"R_pre 区间": "1111前无购买", "用户数": int((active & ~pre_users).sum())})
     tables["user_recency_pre"] = pd.DataFrame(rows)
 
     # ---- 4. 商家健康度 ----
@@ -302,7 +321,7 @@ def write_report(r: dict, checks, tables: dict[str, pd.DataFrame]) -> None:
     total_users = int(np.count_nonzero(r["days_active_per_user"]))
     events = r["events_by_action"]
     total_events = int(events.sum())
-    avg_active_days = float(r["days_active_per_user"].mean())
+    avg_active_days = float(r["days_active_per_user"].sum() / total_users)
     buyers = int((r["purchases_by_user"] > 0).sum())
     high_freq = int((r["purchases_by_user"] >= 2).sum())
 
@@ -342,7 +361,7 @@ def write_report(r: dict, checks, tables: dict[str, pd.DataFrame]) -> None:
                  f"收藏→购买用户重叠率 **{overlap['收藏→购买用户重叠率%']}%**。")
     lines.append(f"- 购买/点击 事件比 **{overlap['购买/点击 事件比']}**。")
     lines.append("\n> **这两个 100% 是退化结果，不是洞察。**")
-    lines.append("> 因为这份数据的全部 424,170 个用户都在 1111 有购买行为（见报告 §2 的分层表），"
+    lines.append("> 因为这份数据的全部 424,170 个用户都在 1111 有购买行为，"
                  "所以任何「某行为用户 → 购买用户」的重叠率都必然等于 100%，"
                  "与加购/收藏本身没有关系。**把它当成转化率极好的证据是错的。**")
     lines.append("> 真正有信息量的是绝对量：加购用户只有 "
@@ -361,44 +380,17 @@ def write_report(r: dict, checks, tables: dict[str, pd.DataFrame]) -> None:
                      f"{int(row['复购样本数']):,} | {row['分群复购率%']} |")
     lines.append("")
     if new["样本数"] and old["样本数"]:
-        diff = float(old["分群复购率%"]) - float(new["分群复购率%"])
+        diff = old["复购样本数"] / old["样本数"] - new["复购样本数"] / new["样本数"]
+        se = math.hypot(old["聚类标准误"], new["聚类标准误"])
         lines.append(
-            f"- 1111 前买过的老客复购率 **{old['分群复购率%']}%**，"
-            f"1111 前没买过的新客复购率 **{new['分群复购率%']}%**，"
-            f"相差 **{diff:+.2f} 个百分点**。"
-        )
-
-        # 显著性检验：这是全量样本的精确观测差，不是抽样估计。
-        # 但如果要把它推断到「未来的同类用户」，就需要看不确定性有多大。
-        # 用两项比例检验（pooled）给出 z 与 p，用非混合标准误给出差值的 95% 区间。
-        # 这样被问到「差 1.5pp 会不会是噪声」时有据可答。
-        n_old, r_old = int(old["样本数"]), int(old["复购样本数"])
-        n_new, r_new = int(new["样本数"]), int(new["复购样本数"])
-        p_old, p_new = r_old / n_old, r_new / n_new
-        p_pool = (r_old + r_new) / (n_old + n_new)
-        se_pool = math.sqrt(p_pool * (1 - p_pool) * (1 / n_old + 1 / n_new))
-        z = (p_old - p_new) / se_pool
-        p_value = math.erfc(abs(z) / math.sqrt(2))  # 双侧
-        se_unpooled = math.sqrt(
-            p_old * (1 - p_old) / n_old + p_new * (1 - p_new) / n_new)
-        ci_low = (p_old - p_new) - 1.96 * se_unpooled
-        ci_high = (p_old - p_new) + 1.96 * se_unpooled
-
-        lines.append(
-            f"- 统计口径：这是 **{n_old + n_new:,} 个样本上的精确观测差**，不是抽样估计。"
-            f"若把它当作对未来同类用户的推断，两项比例检验给出 "
-            f"**z = {z:.2f}，p ≈ {p_value:.2e}**（远小于 0.05），"
-            f"差值 95% 置信区间 **[{ci_low * 100:.2f}, {ci_high * 100:.2f}] 个百分点**"
-            f"（标准误 {se_unpooled * 100:.3f} pp）。"
-            f"**差异在统计上极显著，不是噪声。**"
+            f"- 按 1111 前全站是否有购买记录分组。有记录组 {old['用户数']:,} 人，"
+            f"无记录组 {new['用户数']:,} 人。按用户与商家组合计的复购率相差 **{diff * 100:+.2f} 个百分点**。"
         )
         lines.append(
-            "  > 但显著 ≠ 因果。样本量大到 26 万时，1.5 个百分点的差异也会高度显著；"
-            "真正要回答「让用户先买一次能否提高复购」仍然需要对照实验，本数据做不到。"
-        )
-        lines.append(
-            "  > 另外注意：两个分组的用户不是随机分配的（老客本来就更活跃），"
-            "所以这个比较属于**观察性对比**，存在混杂因素。"
+            f"- 同一用户可能对应多个商家。按用户聚类的稳健标准误为 {se * 100:.3f} 个百分点，"
+            f"差值的近似 95% 置信区间为 **[{(diff - 1.96 * se) * 100:.2f}, "
+            f"{(diff + 1.96 * se) * 100:.2f}] 个百分点**。"
+            "假定不同用户相互独立，未校正共同商家影响。分组未经随机分配，不能推断因果。"
         )
     lines.append(
         "\n> 为什么不用「最近一次购买 R」：因为全部 424,170 个用户都在 1111 有购买，"

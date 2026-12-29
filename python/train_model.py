@@ -38,7 +38,7 @@ from sklearn.metrics import (
     precision_recall_curve,
 )
 from sklearn.model_selection import (
-    RepeatedStratifiedKFold, StratifiedKFold, cross_val_score, train_test_split,
+    RepeatedKFold, cross_val_score, train_test_split,
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -67,7 +67,7 @@ plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DengXian"]
 plt.rcParams["axes.unicode_minus"] = False
 
 
-def load_data() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, list[str]]:
+def load_data() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, list[str], np.ndarray]:
     train = pd.read_csv(TABLE_DIR / "features_train.csv")
     test = pd.read_csv(TABLE_DIR / "features_test.csv")
 
@@ -80,7 +80,22 @@ def load_data() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, list[str]]:
 
     X = train[features]
     y = train["label"].astype(int)
-    return X, y, test, features
+    return X, y, test, features, train["user_id"].to_numpy()
+
+
+def user_splits(users: np.ndarray):
+    """先分去重用户，再映射回行号。重复交叉验证的第一轮也用作单次五折结果。"""
+    unique, inverse = np.unique(users, return_inverse=True)
+
+    def rows(valid_users):
+        mask = np.zeros(len(unique), dtype=bool)
+        mask[valid_users] = True
+        valid = mask[inverse]
+        return np.flatnonzero(~valid), np.flatnonzero(valid)
+
+    _, holdout = train_test_split(np.arange(len(unique)), test_size=0.30, random_state=RANDOM_STATE)
+    cv = RepeatedKFold(n_splits=5, n_repeats=3, random_state=RANDOM_STATE)
+    return rows(holdout), [rows(valid) for _, valid in cv.split(unique)]
 
 
 def rule_scores(X: pd.DataFrame) -> np.ndarray:
@@ -108,20 +123,22 @@ def evaluate(name: str, y_true, scores, threshold=0.5) -> dict:
     }
 
 
-def rate_threshold_metrics(name: str, y_true, scores, rate: float) -> dict:
-    """
-    按「预测正例率 = 训练集正例率」定阈值后的指标。
+def ranked_indices(scores) -> np.ndarray:
+    """降序排列，同分用固定种子的随机次序打破，避免依赖原始行顺序的业务含义。"""
+    tie_order = np.random.default_rng(RANDOM_STATE).permutation(len(scores))
+    return np.lexsort((tie_order, -np.asarray(scores, dtype=float)))
 
-    为什么需要这张表：不平衡数据下，模型输出的概率绝对值不可比。
-    HGB 没做类别权重，概率整体压在 0.5 以下，用固定 0.5 阈值会一个正例都不报
-    （精确率/召回率都是 0），看起来像模型坏了，其实排序能力是三个模型里最好的。
-    所以改成统一按分位数定阈值，让各模型的"报出多少正例"一致，才可比。
-    """
-    thr = float(np.quantile(scores, 1 - rate)) if len(scores) else 0.0
-    pred = (scores >= thr).astype(int)
+
+def rate_threshold_metrics(name: str, y_true, scores, rate: float) -> dict:
+    """按训练子集正例率四舍五入确定名额，分界分数仅供参考。"""
+    k = round(len(scores) * rate)
+    selected = ranked_indices(scores)[:k]
+    pred = np.zeros(len(scores), dtype=int)
+    pred[selected] = 1
+    thr = float(np.asarray(scores)[selected[-1]]) if k else None
     return {
         "模型": name,
-        "阈值": round(thr, 6),
+        "阈值": round(thr, 6) if thr is not None else None,
         "预测正例数": int(pred.sum()),
         "精确率": round(float(precision_score(y_true, pred, zero_division=0)), 4),
         "召回率": round(float(recall_score(y_true, pred, zero_division=0)), 4),
@@ -130,17 +147,17 @@ def rate_threshold_metrics(name: str, y_true, scores, rate: float) -> dict:
 
 
 def top_frac_report(y_true, scores, frac: float = 0.10) -> dict:
-    """运营视角：只触达分数最高的 frac 比例人群，能捞到多少正例。"""
+    """按样本对评估固定比例下的排序效果。"""
     n = len(scores)
     k = max(1, int(n * frac))
-    order = np.argsort(scores)[::-1][:k]
+    order = ranked_indices(scores)[:k]
     hit = int(y_true.to_numpy()[order].sum())
     total_pos = int(y_true.sum())
     base = total_pos / n
     prec = hit / k
     return {
-        "触达比例": f"{frac * 100:.0f}%",
-        "触达人数": k,
+        "入选比例": f"{frac * 100:.0f}%",
+        "入选样本对": k,
         "命中正例数": hit,
         "精确率": round(prec, 4),
         "召回率": round(hit / total_pos, 4),
@@ -149,18 +166,13 @@ def top_frac_report(y_true, scores, frac: float = 0.10) -> dict:
 
 
 def build_business_value(y_true, scores,
-                         fractions=(0.01, 0.05, 0.10, 0.20, 0.50)) -> pd.DataFrame:
-    """
-    把模型分数翻译成业务语言：只触达前 K% 人群时，能比随机多命中多少人。
-
-    「相对随机提升」= 精确率 / 基准正例率；「较随机多命中」= 命中数 - K*N*基准率。
-    后者才是运营真正能感知的量：同样的触达预算，多捞回多少个真实复购用户。
-    """
+                         fractions=(0.01, 0.05, 0.10, 0.20, 0.50), *, users=None) -> pd.DataFrame:
+    """按样本对计算各档预算的正例命中数和相对随机抽取的差值。"""
     n = len(scores)
     y_arr = y_true.to_numpy()
     total_pos = int(y_arr.sum())
     base = total_pos / n
-    order = np.argsort(scores)[::-1]
+    order = ranked_indices(scores)
 
     rows = []
     for frac in fractions:
@@ -168,14 +180,16 @@ def build_business_value(y_true, scores,
         hit = int(y_arr[order[:k]].sum())
         precision = hit / k
         rows.append({
-            "触达比例": f"{frac:.0%}",
-            "触达人数": k,
+            "入选比例": f"{frac:.0%}",
+            "入选样本对": k,
             "命中正例": hit,
             "精确率": round(precision, 4),
             "召回率": round(hit / total_pos, 4),
             "相对随机提升": round(precision / base, 2) if base else None,
             "较随机多命中": int(round(hit - base * k)),
         })
+        if users is not None:
+            rows[-1]["去重用户数"] = int(np.unique(users[order[:k]]).size)
     return pd.DataFrame(rows)
 
 
@@ -240,7 +254,8 @@ def build_models(features: list[str]) -> dict:
 
 
 def write_model_metadata(*, model, features, n_train, positive_rate,
-                         best_name, holdout_row, thr_row, cv_auc) -> None:
+                         best_name, holdout_row, thr_row, cv_auc, cv_auc_rep, business_df, users, va,
+                         brier, brier_baseline, imp_df) -> None:
     """
     写出模型元信息 JSON。
 
@@ -253,8 +268,8 @@ def write_model_metadata(*, model, features, n_train, positive_rate,
 
     同时给出两套 holdout 指标：
       - holdout_metrics_at_0_5：固定 0.5 阈值。HGB 在这个阈值下精确率/召回率都是 0
-        （概率整体压在 0.5 以下），单看这组数字会误判模型无效。
-      - holdout_metrics_at_rate_threshold：按「预测正例率 = 训练集正例率」定阈值，
+        （高分样本很少），单看这组数字会误判模型无效。
+      - holdout_metrics_at_rate_threshold：按训练子集正例率确定名额，
         这才是可以用来比较模型的版本。
     """
     import sklearn
@@ -277,18 +292,25 @@ def write_model_metadata(*, model, features, n_train, positive_rate,
         "trained_at": datetime.now().isoformat(timespec="seconds"),
         "model_type": type(model).__name__,
         "algorithm_label": best_name,
-        "training_scope": "全量训练集拟合；holdout 指标来自 70% 训练集版本，两者不可混用",
+        "training_scope": "全量训练集拟合。holdout 指标来自按用户划分后用 70% 用户拟合的版本。",
         "n_train_rows": int(n_train),
         "n_features": len(features),
         "features": features,
         "positive_rate": round(float(positive_rate), 6),
         "holdout_metrics_at_0_5": to_native(holdout_row),
         "holdout_metrics_at_rate_threshold": to_native(thr_row),
-        "threshold_note": (
-            "0.5 阈值下精确率/召回率为 0 属预期：本数据正例率仅 6.12%，"
-            "HGB 未做类别权重，概率整体偏低。评估排序能力请看 ROC-AUC / PR-AUC，"
-            "选择工作点请看 holdout_metrics_at_rate_threshold。"
-        ),
+        "brier_score": round(brier, 8),
+        "brier_baseline": round(brier_baseline, 8),
+        "top_features": imp_df.head(10).to_dict(orient="records"),
+        "validation_unit": "user_id",
+        "n_train_users": int(np.unique(users).size),
+        "n_holdout_users": int(np.unique(users[va]).size),
+        "n_holdout_rows": len(va),
+        "holdout_budgets": business_df.to_dict(orient="records"),
+        "repeated_cv_roc_auc_mean": round(float(cv_auc_rep.mean()), 6),
+        "repeated_cv_roc_auc_std": round(float(cv_auc_rep.std()), 6),
+        "feature_window_mmdd": [511, 1111],
+        "threshold_note": "按训练子集正例率确定入选名额，分数降序，同分用种子 42 随机打破。阈值为入选最低分。",
         "cv_roc_auc_mean": round(float(cv_auc.mean()), 6),
         "cv_roc_auc_std": round(float(cv_auc.std()), 6),
         "random_state": RANDOM_STATE,
@@ -305,13 +327,14 @@ def main() -> None:
     for path in (CHART_DIR, REPORT_DIR, MODEL_DIR):
         path.mkdir(parents=True, exist_ok=True)
 
-    X, y, test, features = load_data()
+    X, y, test, features, users = load_data()
     print(f"训练集：{X.shape[0]:,} 行 × {len(features)} 个特征，正例率 {y.mean() * 100:.2f}%")
     print(f"已剔除常量/冗余特征：{DEGENERATE + REDUNDANT}")
     print(f"实际使用特征：{features}\n")
 
-    X_tr, X_va, y_tr, y_va = train_test_split(
-        X, y, test_size=0.30, stratify=y, random_state=RANDOM_STATE)
+    (tr, va), folds = user_splits(users)
+    X_tr, X_va = X.iloc[tr], X.iloc[va]
+    y_tr, y_va = y.iloc[tr], y.iloc[va]
     print(f"内部划分：训练 {len(X_tr):,} / 验证 {len(X_va):,}，"
           f"验证集正例率 {y_va.mean() * 100:.2f}%\n")
 
@@ -361,21 +384,21 @@ def main() -> None:
         rate_threshold_metrics(name, y_va, sc, float(y_tr.mean()))
         for name, sc in all_scores.items()
     ])
-    print("\n按训练集正例率统一阈值后的指标（预测正例数一致，可比）：")
+    print("\n按训练子集正例率统一名额后的指标（预测正例数一致，可比）：")
     print(thr_df.to_string(index=False))
 
     # ---- 5 折交叉验证（只做最优模型的稳定性检验）----
     best_name = result_df.iloc[2:]["ROC_AUC"].astype(float).idxmax()
     best_name = result_df.loc[best_name, "模型"]
     best_model = models[best_name]
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    cv_auc = cross_val_score(best_model, X, y, cv=cv, scoring="roc_auc", n_jobs=1)
+    cv_auc_rep = cross_val_score(best_model, X, y, cv=folds, scoring="roc_auc", n_jobs=1)
+    cv_auc = cv_auc_rep[:5]
     print(f"\n{best_name} 的 5 折 CV ROC-AUC：{cv_auc.round(4)}，"
           f"均值 {cv_auc.mean():.4f} ± {cv_auc.std():.4f}")
 
     # ---- 概率校准（概率能不能直接当预期值用）----
     # AUC 只说明排序能力，不说明「预测 0.15 的人真的约 15% 会复购」。
-    # 业务上若要用概率算期望人数/预算分配，必须看校准。
+    # 业务上若要用概率算期望样本对数/预算分配，必须看校准。
     from sklearn.metrics import brier_score_loss
 
     proba_best = importances[best_name]
@@ -400,16 +423,13 @@ def main() -> None:
     calib_tbl.to_csv(TABLE_DIR / "model_calibration.csv", index=False, encoding="utf-8-sig")
 
     # ---- 稳健性：重复交叉验证 ----
-    # 单次 5 折的均值会受划分随机性影响。重复 3 轮共 15 次评估，
-    # 才能说明「0.65 是模型水平，不是某次划分撞上的」。
-    cv_rep = RepeatedStratifiedKFold(n_splits=5, n_repeats=3, random_state=RANDOM_STATE)
-    cv_auc_rep = cross_val_score(best_model, X, y, cv=cv_rep, scoring="roc_auc", n_jobs=1)
+    # 单次 5 折的均值会受划分随机性影响。重复 3 轮观察划分带来的波动。
     print(f"\n{best_name} 重复交叉验证（5 折 × 3 轮 = {len(cv_auc_rep)} 次）："
           f"均值 {cv_auc_rep.mean():.4f} ± {cv_auc_rep.std():.4f}，"
           f"范围 [{cv_auc_rep.min():.4f}, {cv_auc_rep.max():.4f}]")
 
     # ---- 业务价值换算 ----
-    business_df = build_business_value(y_va, proba_best)
+    business_df = build_business_value(y_va, proba_best, users=users[va])
     business_df.to_csv(TABLE_DIR / "business_value.csv", index=False, encoding="utf-8-sig")
     print("\n业务价值换算（在验证集上模拟不同触达预算）：")
     print(business_df.to_string(index=False))
@@ -423,15 +443,15 @@ def main() -> None:
     print(vif_df.head(8).to_string(index=False))
     print(f"|相关系数| >= 0.8 的特征对：{len(corr_df)} 组")
 
-    # ---- 运营视角：取前 10% 人群 ----
+    # ---- 运营视角：取前 10% 样本对 ----
     top_rows = []
     for name, proba in importances.items():
         row = top_frac_report(y_va, proba, 0.10)
         row["模型"] = name
         top_rows.append(row)
     top_df = pd.DataFrame(top_rows)[
-        ["模型", "触达比例", "触达人数", "命中正例数", "精确率", "召回率", "相对基线提升倍数"]]
-    print("\n只触达分数最高 10% 人群时：")
+        ["模型", "入选比例", "入选样本对", "命中正例数", "精确率", "召回率", "相对基线提升倍数"]]
+    print("\n选取分数最高的 10% 样本对时：")
     print(top_df.to_string(index=False))
 
     # ---- 特征重要性（用最优模型，permutation 更可信）----
@@ -453,7 +473,7 @@ def main() -> None:
     imp_df.to_csv(TABLE_DIR / "feature_importance.csv", index=False, encoding="utf-8-sig")
 
     # 用**全量训练集**重新拟合，并保存这个版本作为交付产物。
-    # 注意：下面 holdout 指标仍然来自 70% 训练集拟合的那一版（那是唯一可评估的版本），
+    # 注意：下面 holdout 指标仍然来自 70% 用户拟合的那一版（那是唯一可评估的版本），
     # 但落盘的 artifact 与 prediction_test.csv 必须来自同一个模型，否则
     # 「部署的模型」和「产出预测的模型」不是同一个，属于交付不一致。
     final_model = build_models(features)[best_name]
@@ -467,7 +487,8 @@ def main() -> None:
         best_name=best_name,
         holdout_row=result_df[result_df["模型"] == best_name].iloc[0].to_dict(),
         thr_row=thr_df[thr_df["模型"] == best_name].iloc[0].to_dict(),
-        cv_auc=cv_auc,
+        cv_auc=cv_auc, cv_auc_rep=cv_auc_rep, business_df=business_df, users=users, va=va,
+        brier=brier, brier_baseline=brier_baseline, imp_df=imp_df,
     )
 
     test_proba = final_model.predict_proba(test[features])[:, 1]
@@ -477,7 +498,7 @@ def main() -> None:
     print(f"\n已生成 test 预测概率：prediction_test.csv（{len(pred_out):,} 行）"
           f"，预测均值 {test_proba.mean():.4f}")
 
-    plot_all(y_va, importances, imp_df, result_df, calib_tbl)
+    plot_all(y_va, importances, imp_df, best_name, calib_tbl)
     write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, test_proba,
                  calib_tbl=calib_tbl, brier=brier, brier_baseline=brier_baseline,
                  cv_auc_rep=cv_auc_rep, business_df=business_df,
@@ -486,7 +507,7 @@ def main() -> None:
     print("\nPhase 8 建模完成。")
 
 
-def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, result_df: pd.DataFrame,
+def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, best_name: str,
              calib_tbl: pd.DataFrame | None = None) -> None:
     # 图 1：ROC
     fig, ax = plt.subplots(figsize=(8, 6.5))
@@ -514,7 +535,7 @@ def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, result_df: pd.DataFrame,
                label=f"随机基线 (正例率={base:.2%})")
     ax.set_xlabel("召回率")
     ax.set_ylabel("精确率")
-    ax.set_title("复购预测 PR 曲线（验证集，正例仅 6.12%）")
+    ax.set_title(f"复购预测 PR 曲线（验证集正例率 {base:.2%}）")
     ax.legend(loc="upper right")
     fig.tight_layout()
     fig.savefig(CHART_DIR / "12_pr_curve.png", dpi=150)
@@ -532,14 +553,15 @@ def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, result_df: pd.DataFrame,
 
     # 图 4：预测分数分布
     fig, ax = plt.subplots(figsize=(9, 5.5))
+    scores = probas[best_name]
+    bins = np.histogram_bin_edges(scores, bins=50)
     for label, color, name in ((0, "#4C72B0", "label=0 非复购"),
                                (1, "#C44E52", "label=1 复购")):
         mask = y_va.to_numpy() == label
-        ax.hist(np.concatenate([p[mask] for p in probas.values()]) / len(probas),
-                bins=50, alpha=0.55, color=color, label=name, density=True)
+        ax.hist(scores[mask], bins=bins, alpha=0.55, color=color, label=name, density=True)
     ax.set_xlabel("预测复购概率")
     ax.set_ylabel("密度")
-    ax.set_title("不同真实标签下的预测分数分布（三个模型平均）")
+    ax.set_title(f"{best_name} 在验证集上的分数分布")
     ax.legend()
     fig.tight_layout()
     fig.savefig(CHART_DIR / "14_score_distribution.png", dpi=150)
@@ -547,7 +569,6 @@ def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, result_df: pd.DataFrame,
 
     # 图 5：校准曲线（预测概率 vs 实际复购率）
     if calib_tbl is not None and len(calib_tbl):
-        # 预测概率全部落在 0.02~0.15 之间（未做类别权重），
         # 若直接画 0~1 全量程，所有点会挤在原点看不出偏差，所以按实测范围缩放。
         top = max(calib_tbl["平均预测概率"].max(),
                   calib_tbl["实际复购率"].max()) * 1.25
@@ -568,7 +589,7 @@ def plot_all(y_va, probas: dict, imp_df: pd.DataFrame, result_df: pd.DataFrame,
         ax.legend(loc="upper left")
         ax.grid(alpha=0.25)
         ax.text(0.98, 0.04,
-                "预测概率全部落在 0.02–0.15 区间\n（未做类别权重，正例率仅 6.12%）",
+                "每个点代表一组样本的平均概率\n（按验证集预测概率分为十组）",
                 transform=ax.transAxes, ha="right", va="bottom", fontsize=9,
                 color="#8b98a5")
         fig.tight_layout()
@@ -584,7 +605,7 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
     lines = []
     lines.append("# Phase 8 复购预测建模报告\n")
     lines.append("> 数据来源：`outputs/tables/features_train.csv`（由 `python/build_features.py` "
-                 "从 5,492 万行行为日志聚合而来）。")
+                 "按 0511 至 1111 聚合，排除 1112 的截断数据）。")
     lines.append("> 所有指标均由 `python/train_model.py` 实际训练与评估得出，没有任何占位或编造数值。\n")
 
     lines.append("\n## 1. 任务与数据\n")
@@ -592,38 +613,32 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
     lines.append(f"- 标签：`label=1` 复购买家，正例率 **{y.mean() * 100:.2f}%**（不平衡）。")
     lines.append(f"- 实际使用特征 {len(features)} 个；剔除的常量特征："
                  "`p_has_buy`（全为 1）、`p_last_buy_recency`（全为 0）、"
-                 "`p_last_recency`（260,864 条里 260,862 条为 0）。")
+                 "`p_last_recency`（全为 0）。")
     lines.append("\n> **为什么这些特征是常量**：全部训练样本和测试样本都满足"
                  "「该用户已在该商家购买过」——这正是比赛设定（样本都来自 11.11 成交用户）。"
                  "所以「是否买过」这类特征零方差，留着只会污染特征重要性。\n")
 
-    lines.append("\n## 2. 验证集指标（内部 70/30 划分，固定随机种子 42）\n")
+    lines.append("\n## 2. 验证集指标（按用户 70/30 划分，固定随机种子 42）\n")
     show = result_df.drop(columns=["TP", "FP", "FN", "TN"])
     lines.append("| 模型 | ROC-AUC | PR-AUC | 准确率 | 精确率 | 召回率 | F1 |")
     lines.append("|---|---|---|---|---|---|---|")
     for _, r in show.iterrows():
         lines.append(f"| {r['模型']} | {r['ROC_AUC']} | {r['PR_AUC']} | {r['准确率']} | "
                      f"{r['精确率']} | {r['召回率']} | {r['F1']} |")
-    lines.append("\n> 准确率在 6.12% 正例率下没有参考价值：全预测为 0 就有 93.88% 准确率。"
-                 "**判断模型是否有效请看 ROC-AUC / PR-AUC 相对基线的提升。**\n")
+    lines.append(f"\n> 验证集正例率为 {y_va.mean():.2%}，PR-AUC 列使用平均精确率（AP）。"
+                 "概率模型按 0.5 判别，规则基线使用训练子集分位点。固定预算的比较见下表。\n")
 
-    lines.append("\n### 2.1 统一阈值后的对照（各模型报出的正例数相同）\n")
-    lines.append("固定 0.5 阈值对不平衡数据不公平，所以再按「预测正例率 = 训练集正例率 6.12%」"
-                 "重新定阈值，让各模型报出同样多的正例后再比：\n")
-    lines.append("| 模型 | 阈值 | 预测正例数 | 精确率 | 召回率 | F1 |")
+    lines.append("\n### 2.1 固定名额对比\n")
+    lines.append(f"验证集共 {len(y_va):,} 对，按训练子集正例率确定名额并四舍五入。"
+                 "按分数降序选取，同分用种子 42 随机打破。常量基线相当于一次随机抽样。\n")
+    lines.append("| 模型 | 入选最低分 | 预测正例数 | 精确率 | 召回率 | F1 |")
     lines.append("|---|---|---|---|---|---|")
     for _, r in thr_df.iterrows():
         lines.append(f"| {r['模型']} | {r['阈值']} | {int(r['预测正例数']):,} | "
                      f"{r['精确率']} | {r['召回率']} | {r['F1']} |")
-    lines.append("\n> **注意固定 0.5 阈值时 HGB 的精确率和召回率都是 0**：它没有做类别权重，"
-                 "输出概率整体压在 0.5 以下，所以一个正例都不报。"
-                 "这不代表模型无效——它的 ROC-AUC 和 PR-AUC 是三个模型里最好的，"
-                 "统一阈值后 F1 也是最高。**用 0.5 阈值去评判不平衡模型是常见错误。**")
-    lines.append("\n> 表里「基线1」一行看起来召回率 1.0 很漂亮，是假象："
-                 "它的分数是常量 0，任何分位数阈值都等于 0，于是把所有样本都判成正例，"
-                 "召回率必然 1.0、精确率必然等于正例率。这一行只用来标定下限，不能当成绩。\n")
+    lines.append("\n> 上表分界值仅适用于本次验证。分界处有同分时，仅按最低分筛选会超出预算。\n")
 
-    best = show.iloc[2:].sort_values("PR_AUC", ascending=False).iloc[0]
+    best = show.iloc[2:].sort_values("ROC_AUC", ascending=False).iloc[0]
     baseline_rule = show[show["模型"].str.startswith("基线2")].iloc[0]
     lines.append(f"- 最优模型：**{best['模型']}**，ROC-AUC **{best['ROC_AUC']}**、"
                  f"PR-AUC **{best['PR_AUC']}**。")
@@ -637,43 +652,36 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
             f"- 重复交叉验证（5 折 × 3 轮 = {len(cv_auc_rep)} 次）："
             f"均值 **{cv_auc_rep.mean():.4f} ± {cv_auc_rep.std():.4f}**，"
             f"范围 **[{cv_auc_rep.min():.4f}, {cv_auc_rep.max():.4f}]**。")
-        lines.append(
-            "  > 单次 5 折的均值会被划分随机性影响；重复 15 次后区间仍然只有 "
-            f"{cv_auc_rep.max() - cv_auc_rep.min():.4f} 的宽度，说明 "
-            f"{cv_auc_rep.mean():.2f} 附近的水平是模型本身的能力，而不是某次划分撞上的。")
+        lines.append("  > 各轮均按用户分折，单次五折对应第一轮。标准差描述各折波动，不能解释为置信区间。")
 
-    lines.append("\n## 3. 运营视角：只触达前 10% 人群\n")
-    lines.append("| 模型 | 触达人数 | 命中正例数 | 精确率 | 召回率 | 相对基线提升倍数 |")
+    lines.append("\n## 3. 运营视角：按分数选前 10% 样本对\n")
+    lines.append("| 模型 | 入选样本对 | 命中正例数 | 精确率 | 召回率 | 相对基线提升倍数 |")
     lines.append("|---|---|---|---|---|---|")
     for _, r in top_df.iterrows():
-        lines.append(f"| {r['模型']} | {r['触达人数']:,} | {r['命中正例数']:,} | "
+        lines.append(f"| {r['模型']} | {r['入选样本对']:,} | {r['命中正例数']:,} | "
                      f"{r['精确率']} | {r['召回率']} | {r['相对基线提升倍数']}× |")
     lines.append("\n> 这一节才是运营真正关心的：预算只能覆盖一部分人时，"
                  "模型排序能不能比随机挑选更准。\n")
 
     if business_df is not None and len(business_df):
-        lines.append("\n### 3.1 业务价值换算（不同触达预算下能多捞回多少人）\n")
-        lines.append("在验证集（78,260 条样本，{:,} 个真实复购）上模拟不同触达比例：\n".format(
-            int(y_va.sum())))
-        lines.append("| 触达比例 | 触达人数 | 命中正例 | 精确率 | 召回率 | 相对随机提升 | 较随机多命中 |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("\n### 3.1 不同预算下的离线命中情况\n")
+        lines.append("在验证集（{:,} 个样本对，{:,} 个正例）上模拟不同入选比例：\n".format(
+            len(y_va), int(y_va.sum())))
+        lines.append("| 入选比例 | 入选样本对 | 去重用户数 | 命中正例 | 精确率 | 召回率 | 相对随机提升 | 较随机多命中 |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for _, r in business_df.iterrows():
             lines.append(
-                f"| {r['触达比例']} | {int(r['触达人数']):,} | {int(r['命中正例']):,} | "
+                f"| {r['入选比例']} | {int(r['入选样本对']):,} | {int(r['去重用户数']):,} | {int(r['命中正例']):,} | "
                 f"{r['精确率']} | {r['召回率']} | {r['相对随机提升']}× | "
                 f"**+{int(r['较随机多命中']):,}** |")
-        sample = business_df[business_df["触达比例"] == "10%"]
+        sample = business_df[business_df["入选比例"] == "10%"]
         if len(sample):
             row = sample.iloc[0]
             lines.append(
-                f"\n> 读法：若只触达前 10%（{int(row['触达人数']):,} 人），"
-                f"模型能命中 {int(row['命中正例']):,} 个真实复购用户；"
-                f"同样人数随机挑选只能命中约 {int(row['触达人数'] * float(y_va.mean())):,} 个。"
-                f"**同样的触达预算，多捞回 {int(row['较随机多命中']):,} 个真实复购用户**"
-                f"（提升 {row['相对随机提升']} 倍）。")
-        lines.append(
-            "\n> 这是离线模拟，不是线上收益：假设被命中的人不因触达而改变行为，"
-            "也没有考虑触达成本与转化漏斗。真实投放需要 A/B 实验验证。\n")
+                f"\n> 前 10% 共 {int(row['入选样本对']):,} 对，命中 {int(row['命中正例']):,} 个正例。"
+                f"同样名额下随机抽取期望命中 {row['入选样本对'] * float(y_va.mean()):,.1f} 对，"
+                f"模型命中率是随机基线的 {row['相对随机提升']} 倍。")
+        lines.append("\n> 同一用户可能对应多个商家。实际触达须先去重，并通过随机对照实验测量增量。\n")
 
     lines.append("\n## 4. 特征重要性（permutation，最优模型）\n")
     lines.append("| 特征 | 重要性均值 | 标准差 |")
@@ -714,7 +722,7 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
     lines.append(f"- 已输出 `prediction_test.csv`（261,477 行），预测概率均值 "
                  f"**{test_proba.mean():.4f}**，中位数 **{np.median(test_proba):.4f}**。")
     lines.append("- 落盘的 `outputs/models/repurchase_model.joblib` 是**全量训练集**拟合的版本，"
-                 "与本文件的预测同源；上面第 2 节的 holdout 指标来自 **70% 训练集**那一版，"
+                 "与本文件的预测同源；上面第 2 节的 holdout 指标来自 **70% 用户**那一版，"
                  "两者都对但不可混用。元信息见 `outputs/models/repurchase_model_meta.json`。")
     lines.append("- **测试集没有标签，因此不对它报任何准确率/AUC。**"
                  "任何声称在 test 上达到某个 AUC 的说法，要么用了泄漏，要么是编的。")
@@ -723,7 +731,7 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
         lines.append("\n## 6. 概率校准（概率能不能直接当预期值用）\n")
         lines.append(
             "- ROC-AUC 只衡量**排序能力**，不能说明「预测 0.15 的用户是否真的约 15% 会复购」。"
-            "如果要用概率算期望人数、分配预算或做 ROI 估算，必须看校准。")
+            "如果要用概率算期望样本对数、分配预算或做 ROI 估算，必须看校准。")
         lines.append(
             f"- **Brier 分数 {brier:.5f}**；常数预测基准线 {brier_baseline:.5f}"
             f"（相当于永远预测正例率，越小越好）。"
@@ -741,24 +749,20 @@ def write_report(result_df, top_df, thr_df, imp_df, cv_auc, y, y_va, features, t
             f"\n> 各十分位的偏差绝对值最大 **{max_dev:.4f}**；"
             f"最高十分位预测 {highest['平均预测概率']:.4f}、实际 "
             f"{highest['实际复购率']:.4f}（偏差 {highest['偏差']:+.4f}）。"
-            "也就是说**概率本身基本可信，不只是排序可用**——这一点比 AUC 更能说明模型可用。")
+            "分组均值不能证明个体概率准确。")
         lines.append(
             f"> 但 Brier 相对基准线只改善 **{(1 - brier / brier_baseline) * 100:.1f}%**，"
-            "说明大多数样本的预测都贴近基准率（6.12%），**绝对概率的区分度有限**，"
-            "与 AUC 0.65 的判断一致。对外使用时：可做相对排序与粗略的期望人数估算，"
+            "说明大多数样本的预测都贴近基准率，**绝对概率的区分度有限**，"
+            "对外使用时：可做相对排序与粗略的期望样本对数估算，"
             "不宜把单个用户的概率当作精确承诺。\n")
 
     lines.append("\n## 7. 局限与风险（必须与结论一起读）\n")
-    lines.append("1. **AUC 不会很高是正常的**。正例率仅 6.12%，"
-                 "且特征窗口只到 1111，而复购行为发生在窗口之外，"
-                 "本数据能给的信息有限。")
+    lines.append("1. 按用户划分，训练和验证用户互斥。商家可能重叠，不能据此推断新商家效果。")
     lines.append("2. **不能把相关性当因果**。例如「购买次数多的用户复购率高」"
                  "不代表多买几次就能提升复购。")
     lines.append("3. **没有做时间外验证**。样本本身不带时间戳，"
-                 "只能用分层随机划分；如果实际投放有时间先后，效果可能下降。")
-    lines.append("4. **类别不平衡未做重采样以外的处理**，"
-                 "阈值 0.5 下的精确率偏低是该数据分布的必然结果，"
-                 "实际使用应按业务接受的触达量重新定阈值。")
+                 "本次按用户随机划分；如果实际投放有时间先后，效果可能下降。")
+    lines.append("4. 验证集参与模型选择，报告中的最优结果可能偏乐观。")
 
     path = REPORT_DIR / "phase8_model.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

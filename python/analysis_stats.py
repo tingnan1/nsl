@@ -652,7 +652,7 @@ def write_report(tables: dict[str, pd.DataFrame], checks, result: dict) -> None:
 
     # 结构性跳变：找出环比倍数最大的一天，作为数据覆盖是否完整的证据。
     # 这类断层会严重扭曲"日均""整体趋势"，必须显式指出，不能一句带过。
-    rows_series = daily["行为条数"].astype(float)
+    rows_series = effective["行为条数"].astype(float)
     ratios = rows_series / rows_series.shift(1)
     if ratios.notna().any():
         # 必须用 nanargmax：第 0 位是 shift(1) 产生的 NaN，
@@ -661,15 +661,13 @@ def write_report(tables: dict[str, pd.DataFrame], checks, result: dict) -> None:
         if break_pos > 0:
             before = rows_series.iloc[:break_pos]
             lines.append(
-                f"- **{daily['mmdd'].iloc[break_pos - 1]} → {daily['mmdd'].iloc[break_pos]} "
+                f"- **{effective['mmdd'].iloc[break_pos - 1]} → {effective['mmdd'].iloc[break_pos]} "
                 f"存在结构性跳变**：单日行为条数从 {int(rows_series.iloc[break_pos - 1]):,} "
                 f"涨到 {int(rows_series.iloc[break_pos]):,}"
                 f"（{ratios.iloc[break_pos]:.2f}×）。"
                 f"跳变前 {break_pos} 天日均只有 {before.mean():,.0f} 条，"
-                f"跳变后日均 {rows_series.iloc[break_pos:].mean():,.0f} 条，"
-                "相差一个量级。判断为**数据采集覆盖不完整**（早期只覆盖了部分用户），"
-                "所以上述「日均」把两段混在一起算，会低估后半段的真实强度；"
-                "做趋势或基线对比时，应剔除前 9 天或分段说明。"
+                f"跳变日至 1111 日均 {rows_series.iloc[break_pos:].mean():,.0f} 条。"
+                "前段没有点击记录，无法仅凭日志判断是否存在采集变更，跨段比较需谨慎。"
             )
 
     lines.append("\n## 5. 双十一（1111）对比\n")
@@ -681,6 +679,8 @@ def write_report(tables: dict[str, pd.DataFrame], checks, result: dict) -> None:
     lines.append("\n> 对比基准是 1104–1110 的 7 天均值，同口径，未做任何假设性修正。\n")
 
     lines.append("\n## 6. 品类与商家集中度\n")
+    # 用原始事件数合计后计算占比，避免累加已经四舍五入的份额。
+    purchase_count = int(result["events_by_action"][2])
     cat10 = tables["top_categories"].head(10)
     sel10 = tables["top_sellers"].head(10)
     # 有购买事件的品类/商家总数（不是 top_n，两者别混）
@@ -690,13 +690,13 @@ def write_report(tables: dict[str, pd.DataFrame], checks, result: dict) -> None:
                  f"{int(cat10.iloc[0]['购买事件数']):,} 次，"
                  f"占全部购买事件 **{cat10.iloc[0]['占全部购买事件%']}%**。")
     lines.append(f"- 购买事件一共分布在 **{n_cat:,}** 个品类上，"
-                 f"TOP10 合计占 **{cat10['占全部购买事件%'].sum():.2f}%**。")
+                 f"TOP10 合计占 **{cat10['购买事件数'].sum() * 100 / purchase_count:.2f}%**。")
     lines.append(f"- 购买事件最多的商家是 **seller_{int(sel10.iloc[0]['seller_id'])}**，"
                  f"{int(sel10.iloc[0]['购买事件数']):,} 次，"
                  f"占 **{sel10.iloc[0]['占全部购买事件%']}%**。")
     lines.append(f"- 购买事件一共分布在 **{n_seller:,}** 个商家上，"
-                 f"TOP10 合计只占 **{sel10['占全部购买事件%'].sum():.2f}%**，"
-                 "商家侧非常分散，没有寡头。")
+                 f"TOP10 合计只占 **{sel10['购买事件数'].sum() * 100 / purchase_count:.2f}%**，"
+                 "反映这批买家的购买事件分布较分散。")
     lines.append("\n> 原始数据集的所有 ID 已脱敏，没有商家名/品类名，"
                  "因此这里只能用编码指代，不做任何名称猜测。\n")
 
