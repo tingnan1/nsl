@@ -22,6 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+if __package__:
+    from .db_config import mysql_config
+else:
+    from db_config import mysql_config
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CLEAN_DIR = PROJECT_ROOT / "data" / "clean"
 RAW_DIR = PROJECT_ROOT / "data" / "raw" / "tmall" / "data_format1"
@@ -32,18 +37,6 @@ results: list[tuple[str, str, str]] = []  # (状态, 检查项, 说明)
 
 def record(status: str, item: str, detail: str) -> None:
     results.append((status, item, detail))
-
-
-def load_env() -> dict[str, str]:
-    env: dict[str, str] = {}
-    path = PROJECT_ROOT / ".env"
-    if path.exists():
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                env[key.strip()] = value.strip()
-    return env
 
 
 def check_python() -> None:
@@ -58,13 +51,15 @@ def check_packages() -> None:
     required = {
         "pandas": "数据处理",
         "numpy": "数值计算",
-        "pyarrow": "CSV 加速",
+        "openpyxl": "Excel 看板",
+        "joblib": "模型加载",
         "matplotlib": "绘图（Phase 6）",
         "sklearn": "建模（Phase 8）",
         "fastapi": "后端（Phase 10）",
         "uvicorn": "ASGI 服务器",
         "pymysql": "MySQL 驱动",
-        "pytest": "测试（Phase 13）",
+        "pytest": "测试",
+        "httpx": "API 测试",
     }
     missing = []
     for module, purpose in required.items():
@@ -104,17 +99,14 @@ def check_node() -> None:
 
 
 def check_data() -> None:
-    required = {
-        "user_log_format1.csv": "原始行为日志",
-        "user_info_format1.csv": "原始用户画像",
-    }
     clean_required = {
         "user_log_format1_clean.csv": 2000,   # MB 下限，防止只看文件名
         "train_format1_clean.csv": 3,
         "test_format1_clean.csv": 3,
         "user_info_format1_clean.csv": 5,
     }
-    missing_raw = [n for n in required if not (RAW_DIR / n).exists()]
+    required = [name.replace("_clean.csv", ".csv") for name in clean_required]
+    missing_raw = [n for n in required if not (RAW_DIR / n).is_file()]
     if missing_raw:
         record("WARN", "原始数据", f"缺少 {missing_raw}（只有复跑 Phase 0-4 才需要）")
     else:
@@ -134,9 +126,14 @@ def check_data() -> None:
 
 
 def check_mysql() -> None:
-    env = load_env()
-    host = env.get("MYSQL_HOST", "127.0.0.1")
-    port = int(env.get("MYSQL_PORT", "3306"))
+    try:
+        config = mysql_config()
+        host, port = config["host"], config["port"]
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        record("FAIL", "MySQL 配置", "请检查 .env 编码与 MYSQL_PORT，端口应为 1 至 65535 的整数")
+        return
     try:
         with socket.create_connection((host, port), timeout=3):
             pass
@@ -148,13 +145,7 @@ def check_mysql() -> None:
 
     try:
         import pymysql
-        conn = pymysql.connect(
-            host=host, port=port,
-            user=env.get("MYSQL_USER", "root"),
-            password=env.get("MYSQL_PASSWORD", ""),
-            database=env.get("MYSQL_DATABASE", "tmall_analysis"),
-            connect_timeout=5,
-        )
+        conn = pymysql.connect(**config, connect_timeout=5)
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT COUNT(*) FROM fact_user_log")
@@ -190,14 +181,18 @@ def check_model_and_aggregates() -> None:
 
 
 def check_powershell() -> None:
-    """Windows 上 .ps1 受执行策略限制，这是本项目踩过的坑。"""
+    """启动脚本使用 Windows PowerShell，避免继承 PowerShell 7 的模块路径。"""
     if os.name != "nt":
         return
     try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"],
-            capture_output=True, text=True, timeout=20).stdout.strip()
-        if out.lower() in ("restricted", "allsigned"):
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-ExecutionPolicy"],
+            env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
+            capture_output=True, text=True, timeout=20, check=True)
+        out = result.stdout.strip()
+        if not out:
+            record("WARN", "PowerShell 执行策略", "未返回执行策略")
+        elif out.lower() in ("restricted", "allsigned"):
             record("WARN", "PowerShell 执行策略",
                    f"{out} → 直接用 .\\start_mysql.cmd（内部已用 Bypass），不要直接跑 .ps1")
         else:
@@ -213,10 +208,11 @@ def check_script_encoding() -> None:
     """
     if os.name != "nt":
         return
-    for name in ("start_mysql.ps1", "start_all.ps1", "start_api.cmd",
+    for name in ("start_mysql.ps1", "start_mysql.cmd", "start_all.ps1", "start_api.cmd",
                  "start_frontend.cmd", "start_all.cmd"):
         path = PROJECT_ROOT / name
-        if not path.exists():
+        if not path.is_file():
+            record("FAIL", name, "缺少启动脚本")
             continue
         data = path.read_bytes()
         if name.endswith(".ps1"):
@@ -225,7 +221,7 @@ def check_script_encoding() -> None:
                    "UTF-8 带 BOM" if has_bom else "缺 BOM → PowerShell 5.1 会按 GBK 解码出错")
         else:
             non_ascii = sum(1 for b in data if b > 127)
-            has_crlf = b"\r\n" in data
+            has_crlf = b"\r\n" in data and b"\n" not in data.replace(b"\r\n", b"")
             ok = non_ascii == 0 and has_crlf
             record("PASS" if ok else "FAIL", f"{name} 编码",
                    f"非 ASCII 字节 {non_ascii}，CRLF={'有' if has_crlf else '无'}"
@@ -233,6 +229,7 @@ def check_script_encoding() -> None:
 
 
 def main() -> int:
+    results.clear()
     print("=" * 62)
     print("项目环境自检")
     print("=" * 62)

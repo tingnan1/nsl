@@ -1,24 +1,4 @@
-r"""
-天猫复购预测数据集：小文件清洗脚本
-
-本阶段只清洗三个较小文件：
-    1. train_format1.csv
-    2. test_format1.csv
-    3. user_info_format1.csv
-
-暂时不处理 user_log_format1.csv，因为它是 1.78 GB、约 5492 万行，
-下一步会单独用分块方式清洗。
-
-清洗规则：
-    - train：ID 转成整数，label 转成 int8。
-    - test：ID 转成整数，prob 保持为空（待预测）。
-    - user_info：age_range、gender 使用可空整数 Int64，保留缺失值，
-      同时生成 age_range_missing、gender_missing 两个缺失标记列。
-    - user_info 如果同一个 user_id 出现多次，只保留第一条并记录。
-
-运行方式（PowerShell）：
-    .\.venv\Scripts\python.exe python\data_cleaning.py
-"""
+"""清洗训练样本、测试样本和画像。大文件由 clean_user_log.py 分块处理。"""
 
 from datetime import datetime
 from pathlib import Path
@@ -31,53 +11,21 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw" / "tmall" / "data_format1"
 CLEAN_DIR = PROJECT_ROOT / "data" / "clean"
 
 
-def ensure_clean_dir() -> None:
-    CLEAN_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def read_csv(filename: str) -> pd.DataFrame:
-    """统一读取原始 CSV，避免每个函数重复写路径。"""
-    return pd.read_csv(RAW_DIR / filename, encoding="utf-8")
-
-
-def clean_train() -> tuple[pd.DataFrame, int]:
-    print("清洗 train_format1.csv ...")
-    df = read_csv("train_format1.csv")
-
+def clean_pairs(filename: str) -> tuple[pd.DataFrame, int]:
+    """按整行去重。测试集保留空 prob，不引入标签。"""
+    types = {"user_id": "int64", "merchant_id": "int64"}
+    if filename == "train_format1.csv":
+        types["label"] = "int8"
+    df = pd.read_csv(RAW_DIR / filename, dtype=types)
     before = len(df)
-    df["user_id"] = df["user_id"].astype("int64")
-    df["merchant_id"] = df["merchant_id"].astype("int64")
-    df["label"] = df["label"].astype("int8")
-
-    # 质量检查已经确认没有完全重复行，这里再确认一次。
-    duplicate_rows = int(df.duplicated().sum())
-    if duplicate_rows > 0:
-        df = df.drop_duplicates(keep="first")
-
-    print(f"  清洗前 {before:,} 行，清洗后 {len(df):,} 行，删除重复 {duplicate_rows:,} 行")
-    return df, before
-
-
-def clean_test() -> tuple[pd.DataFrame, int]:
-    print("清洗 test_format1.csv ...")
-    df = read_csv("test_format1.csv")
-
-    before = len(df)
-    df["user_id"] = df["user_id"].astype("int64")
-    df["merchant_id"] = df["merchant_id"].astype("int64")
-    # prob 保持 NaN，因为它是我们后面要预测的答案。
-
-    duplicate_rows = int(df.duplicated().sum())
-    if duplicate_rows > 0:
-        df = df.drop_duplicates(keep="first")
-
-    print(f"  清洗前 {before:,} 行，清洗后 {len(df):,} 行，删除重复 {duplicate_rows:,} 行")
+    df = df.drop_duplicates()
+    print(f"{filename}：清洗前 {before:,} 行，删除重复 {before - len(df):,} 行")
     return df, before
 
 
 def clean_user_info() -> tuple[pd.DataFrame, int]:
     print("清洗 user_info_format1.csv ...")
-    df = read_csv("user_info_format1.csv")
+    df = pd.read_csv(RAW_DIR / "user_info_format1.csv")
 
     before = len(df)
 
@@ -125,10 +73,10 @@ def write_cleaning_log(train_before: int, train_after: int,
 
 
 def main() -> None:
-    ensure_clean_dir()
+    CLEAN_DIR.mkdir(parents=True, exist_ok=True)
 
-    train, train_before = clean_train()
-    test, test_before = clean_test()
+    train, train_before = clean_pairs("train_format1.csv")
+    test, test_before = clean_pairs("test_format1.csv")
     user_info, user_info_before = clean_user_info()
 
     save_clean(train, "train_format1_clean.csv")

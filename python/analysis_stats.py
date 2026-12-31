@@ -35,7 +35,7 @@ TABLE_DIR = OUT_DIR / "tables"
 CHART_DIR = OUT_DIR / "charts"
 REPORT_DIR = OUT_DIR / "reports"
 
-# ---- 由 Phase 3 / probe_id_ranges.py 实测得到的边界，用于分配定长数组 ----
+# data_quality_check.py 实测的 ID 上界，用于分配定长数组。
 USER_MAX = 424_170
 CAT_MAX = 1_671
 SELLER_MAX = 4_995

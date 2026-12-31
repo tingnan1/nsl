@@ -41,7 +41,7 @@ jobs:
         run: python -m ruff check .
 
       - name: Compile check
-        run: python -m compileall -q api python tests conftest.py
+        run: python -m compileall -q api python tests
 
       - name: Build frontend
         working-directory: frontend

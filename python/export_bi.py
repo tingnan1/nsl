@@ -24,40 +24,19 @@ Phase 9 前置：导出 Power BI 可直接消费的宽表
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pandas as pd
 import pymysql
 
+if __package__:
+    from .db_config import mysql_config
+else:
+    from db_config import mysql_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = PROJECT_ROOT / "outputs" / "bi"
 TABLE_DIR = PROJECT_ROOT / "outputs" / "tables"
-
-
-def load_dotenv() -> None:
-    env_path = PROJECT_ROOT / ".env"
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip())
-
-
-load_dotenv()
-
-CONN = {
-    "host": os.environ.get("MYSQL_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("MYSQL_PORT", "3306")),
-    "user": os.environ.get("MYSQL_USER", "root"),
-    "password": os.environ.get("MYSQL_PASSWORD", ""),
-    "database": os.environ.get("MYSQL_DATABASE", "tmall_analysis"),
-    "charset": "utf8mb4",
-}
 
 
 def fetch(sql: str) -> pd.DataFrame:
@@ -67,7 +46,7 @@ def fetch(sql: str) -> pd.DataFrame:
     pandas 对非 SQLAlchemy 的 DBAPI 连接会打 UserWarning，而且未来版本可能不再支持
     （实测 pandas 3.0.6 已经在警告）。直接 fetchall 构造 DataFrame 反而更干净。
     """
-    conn = pymysql.connect(**CONN)
+    conn = pymysql.connect(**mysql_config())
     try:
         with conn.cursor() as cur:
             cur.execute(sql)

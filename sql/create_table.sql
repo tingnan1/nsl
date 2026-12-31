@@ -5,12 +5,12 @@
 -- 数据来源：本地 data/clean/ 下的清洗产物（Phase 3 已核验可复现）
 -- 设计原则：
 --   1. 字段全部来自真实数据，不虚构金额、库存、城市、订单号等不存在的字段。
---   2. 列类型由 python/probe_id_ranges.py 实测的取值决定，不是凭感觉定的。
+--   2. 按原始数据中 ID 的实际范围选择无符号整数类型。
 --   3. 数据集里没有年份和小时，因此不生成任何"真实日期"或"小时"字段。
 --   4. 事实表不建代理主键：分析场景只做聚合，用二级索引即可；
 --      重载数据用分区 TRUNCATE，不依赖行级定位。
 --
--- 实测证据（python/probe_id_ranges.py 输出）：
+-- ID 范围（用 python/data_quality_check.py 复核）：
 --   user_id    1 ~ 424,170      -> MEDIUMINT UNSIGNED (上限 16,777,215)
 --   item_id    1 ~ 1,113,166    -> MEDIUMINT UNSIGNED
 --   cat_id     1 ~ 1,671        -> SMALLINT UNSIGNED  (上限 65,535)
@@ -47,7 +47,7 @@ DROP TABLE IF EXISTS test_sample;
 -- 1. 维度表
 -- ---------------------------------------------------------------------
 
--- 用户画像：源自 user_info_format1_format1（424,170 行，user_id 无重复）
+-- 用户画像：源自 user_info_format1.csv（424,170 行，user_id 无重复）
 CREATE TABLE dim_user (
     user_id           MEDIUMINT UNSIGNED NOT NULL COMMENT '用户ID，实测 1~424170',
     age_range         TINYINT UNSIGNED NULL     COMMENT '年龄区间编码；原始 0 表示未知',

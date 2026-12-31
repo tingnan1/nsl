@@ -24,7 +24,6 @@ from __future__ import annotations
 import datetime
 import json
 import math
-import os
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
@@ -41,6 +40,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from python.db_config import mysql_config
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_ROOT / "outputs" / "models" / "repurchase_model.joblib"
@@ -48,28 +49,8 @@ META_PATH = MODEL_PATH.with_name("repurchase_model_meta.json")
 FEATURE_WINDOW = (511, 1111)
 
 
-def load_dotenv() -> None:
-    """读项目根目录的 .env，不覆盖已存在的环境变量。"""
-    env_path = PROJECT_ROOT / ".env"
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip())
-
-
-load_dotenv()
-
 DB_CONFIG = {
-    "host": os.environ.get("MYSQL_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("MYSQL_PORT", "3306")),
-    "user": os.environ.get("MYSQL_USER", "root"),
-    "password": os.environ.get("MYSQL_PASSWORD", ""),
-    "database": os.environ.get("MYSQL_DATABASE", "tmall_analysis"),
-    "charset": "utf8mb4",
+    **mysql_config(),
     "cursorclass": pymysql.cursors.DictCursor,
     "autocommit": True,
 }

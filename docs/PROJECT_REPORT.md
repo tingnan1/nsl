@@ -268,7 +268,7 @@ Vue 3 + Vite。看板通过 `/api/model/info` 读取验证集指标和五档名�
 另外提供两样保障：
 
 - **CI**（`.github/workflows/ci.yml`）：每次 push 跑语法检查、前端构建、单元测试。集成测试因为需要 5492 万行数据，仓库里没有，故 CI 跳过。
-- **环境自检**（`python/check_env.py`）：15 项检查，包括 MySQL 库内容是否 54,925,330 行、启动脚本编码是否正确（`.ps1` 必须带 BOM、`.cmd` 必须纯 ASCII + CRLF，这两个坑都踩过）。有阻塞项返回退出码 1。
+- **环境自检**（`python/check_env.py`）：检查四份原始文件、清洗产物、运行依赖、启动脚本编码和 MySQL 事实表行数。有阻塞项返回退出码 1。
 
 ---
 
@@ -318,7 +318,7 @@ Vue 3 + Vite。看板通过 `/api/model/info` 读取验证集指标和五档名�
 | 类型 | 数量 | 位置 |
 |---|---|---|
 | SQL 脚本 | 6 | `sql/` |
-| Python 脚本 | 13 | `python/` |
+| Python 脚本与模块 | 11 个脚本、1 个数据库配置模块 | `python/` |
 | 后端 | 1 | `api/main.py` |
 | 前端 | Vue 3 | `frontend/` |
 | 测试 | 离线测试与真实 MySQL 集成测试 | `tests/` |
@@ -333,4 +333,4 @@ Vue 3 + Vite。看板通过 `/api/model/info` 读取验证集指标和五档名�
 
 ## 十一、复现
 
-按 [README 第 8 节](../README.md#8-怎么跑起来) 安装环境、清洗数据、导入 MySQL、训练及构建前端。首次建库会重建同名表，已有完整数据库时跳过导入。仅查看结果可直接打开 [Excel 看板](../dashboard/tmall_analytics.xlsx)。
+按 [README 本地运行说明](../README.md#本地运行) 安装环境、清洗数据、导入 MySQL、训练及构建前端。首次建库会重建同名表，已有完整数据库时跳过导入。仅查看结果可直接打开 [Excel 看板](../dashboard/tmall_analytics.xlsx)。

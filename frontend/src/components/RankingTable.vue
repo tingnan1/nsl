@@ -1,5 +1,5 @@
 <script setup>
-const props = defineProps({
+defineProps({
   columns: { type: Array, required: true },
   rows: { type: Array, default: () => [] },
   emptyText: { type: String, default: '暂无数据' },

@@ -25,24 +25,17 @@ from pathlib import Path
 
 import pymysql
 
+if __package__:
+    from .db_config import mysql_config
+else:
+    from db_config import mysql_config
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SQL_PATH = PROJECT_ROOT / "sql" / "analysis.sql"
 REPORT_PATH = PROJECT_ROOT / "outputs" / "reports" / "phase5_explain_audit.md"
 
 # 事实表行数，用于判断「全表扫描」的代价量级
 FACT_ROWS = 54_925_330
-
-
-def load_env() -> dict[str, str]:
-    env: dict[str, str] = {}
-    path = PROJECT_ROOT / ".env"
-    if path.exists():
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                env[key.strip()] = value.strip()
-    return env
 
 
 def split_statements(sql_text: str) -> list[dict]:
@@ -146,15 +139,7 @@ def main() -> int:
 
     measure = "--time" in sys.argv[1:]
 
-    env = load_env()
-    conn = pymysql.connect(
-        host=env.get("MYSQL_HOST", "127.0.0.1"),
-        port=int(env.get("MYSQL_PORT", "3306")),
-        user=env.get("MYSQL_USER", "root"),
-        password=env.get("MYSQL_PASSWORD", ""),
-        database=env.get("MYSQL_DATABASE", "tmall_analysis"),
-        charset="utf8mb4",
-    )
+    conn = pymysql.connect(**mysql_config())
 
     statements = split_statements(SQL_PATH.read_text(encoding="utf-8"))
     print(f"共解析出 {len(statements)} 条查询，开始逐条 EXPLAIN\n")
